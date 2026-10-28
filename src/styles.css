@@ -540,18 +540,19 @@ html.work .code-box__mark { height: 2px; bottom: 7cqh; background: var(--ink); }
   border: var(--line);
   border-radius: var(--wobble-3);
   display: grid;
-  grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) auto auto minmax(240px, 320px);
+  grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) auto minmax(268px, 348px);
   align-items: center;
   gap: 18px 26px;
 }
+/* Sending without a code is set apart by space alone; its heading says what it is. The
+   last column is wider by the same space, so the devices keep their 240–320px. */
+.strip > .devices { margin-left: 28px; }
 html.work .strip { padding: 18px 22px; }
 .strip__title h2 { font-size: 30px; line-height: 1.15; }
 html.work .strip__title h2 { font-size: 22px; font-weight: 600; }
 .strip__title p { margin-top: 4px; font-size: 15px; color: var(--muted); }
 .strip__row { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .strip__row .field { flex: 1; }
-.strip__sep { width: 0; align-self: stretch; border-left: 2.5px dashed var(--faint); }
-html.work .strip__sep { border-left: 1px solid var(--faint); }
 
 .staged { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink); }
 .staged b { font-weight: 700; }
@@ -864,9 +865,7 @@ html.work .code-row--intro .code-box { animation: none; }
   .strip { grid-template-columns: minmax(0, 1fr) auto; }
   .strip__title { grid-column: 1 / -1; }
   .strip__row { grid-column: 1 / 2; }
-  .strip__sep { display: none; }
-  .strip .devices { grid-column: 1 / -1; padding-top: 16px; border-top: 2.5px dashed var(--faint); }
-  html.work .strip .devices { border-top-width: 1px; border-top-style: solid; }
+  .strip > .devices { grid-column: 1 / -1; margin-left: 0; padding-top: 10px; }
   .strip--host { grid-template-columns: auto minmax(0, 1fr); }
   .strip--host > .btn { grid-column: 1 / -1; justify-self: start; }
   .session { grid-template-columns: minmax(0, 1fr) 300px; }

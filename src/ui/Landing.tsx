@@ -203,8 +203,6 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
           {t("landing.getCode")}
         </button>
 
-        <span className="strip__sep" aria-hidden="true" />
-
         <DeviceChips
           client={client}
           state={state}
