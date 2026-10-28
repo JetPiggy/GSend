@@ -37,7 +37,8 @@ export const en = {
   "ended.count": "{count} · {size}",
   "ended.text": "text",
 
-  "landing.ask": "Enter the 4 digits on the other screen",
+  // A no-break space keeps "4 digits" on one line when the sentence wraps.
+  "landing.ask": "Enter the 4\u00a0digits on the other screen",
   "landing.askSub": "Receiving starts with the last one",
   "landing.codeLabel": "4-digit code",
   "landing.joinAgain": "Try again",
@@ -251,7 +252,8 @@ export const zh: Record<MessageKey, string> = {
   "ended.count": "{count} 個 · {size}",
   "ended.text": "文字",
 
-  // A no-break space keeps "4 位數字" on one line when the sentence wraps.
+  // A no-break space keeps "4 位數字" on one line when the sentence wraps, and the
+  // heading's `word-break: keep-all` stops it splitting between the characters.
   "landing.ask": "輸入對方畫面上的 4\u00a0位數字",
   "landing.askSub": "打齊就開始接收",
   "landing.codeLabel": "4 位數字碼",

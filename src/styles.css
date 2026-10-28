@@ -395,8 +395,10 @@ html.work .alert--soft { border: var(--line); }
   min-height: calc(min(178px, 11.7vw) * 1.15 - 30px);
   padding-bottom: 18px;
 }
-/* Stops short of the red note, whose arrow comes down past the end of this line. */
-.ask { max-width: calc(58% - 80px); font-size: clamp(26px, 2.7vw, 38px); line-height: 1.25; }
+/* Stops short of the red note, whose arrow comes down past the end of this line.
+   Chinese may break between any two characters, which split "4 位數字"; kept whole, the
+   line breaks at the space before the 4, and only a screen too narrow for that splits it. */
+.ask { max-width: calc(58% - 80px); font-size: clamp(26px, 2.7vw, 38px); line-height: 1.25; word-break: keep-all; overflow-wrap: anywhere; }
 .ask__sub { display: block; margin-top: 6px; font-size: 19px; color: var(--muted); }
 html.work .ask { font-weight: 600; font-size: clamp(22px, 2.2vw, 30px); }
 html.work .home__ask { min-height: 0; padding-top: 8px; }
