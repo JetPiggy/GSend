@@ -30,7 +30,14 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
   const [draft, setDraft] = useState("");
   const [managing, setManaging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const codeInput = useRef<HTMLInputElement>(null);
   const editing = useCodeEditing();
+
+  // A desktop can type the code straight away. A touch screen is left alone: focusing
+  // there would open the keyboard over the page before anyone asked for it.
+  useEffect(() => {
+    if (matchMedia("(pointer: fine)").matches) codeInput.current?.focus();
+  }, []);
 
   const add = (list: Iterable<File> | null) => {
     if (!list) return;
@@ -43,12 +50,15 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
 
   const start = () => client.host(files, draft);
 
-  // Enter with nothing in particular focused gets the code, as the button would.
+  // Enter with nothing in particular focused gets the code, as the button would. The
+  // code boxes, focused from the start on a desktop, count as nothing while empty.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Enter" || event.isComposing) return;
-      const tag = (document.activeElement as HTMLElement | null)?.tagName;
-      if (tag === "BUTTON" || tag === "INPUT" || tag === "A" || tag === "TEXTAREA") return;
+      const active = document.activeElement as HTMLElement | null;
+      const idle = active === codeInput.current && code === "";
+      const tag = active?.tagName;
+      if (!idle && (tag === "BUTTON" || tag === "INPUT" || tag === "A" || tag === "TEXTAREA")) return;
       start();
     };
     window.addEventListener("keydown", onKey);
@@ -114,6 +124,7 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
           */}
           <input
             {...editing.inputProps}
+            ref={codeInput}
             className="code-input"
             value={code}
             onChange={(event) => {
