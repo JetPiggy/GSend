@@ -907,7 +907,7 @@ html.work .code-row--intro .code-box { animation: none; }
 
   .strip, .strip--host { grid-template-columns: minmax(0, 1fr); padding: 18px; gap: 14px; }
   .strip__row { flex-wrap: wrap; }
-  .strip__row .field { flex: 1 1 100%; order: -1; }
+  .strip__row .field { flex: 1 1 100%; }
   .strip > .btn, .strip__row .btn { width: 100%; }
   .strip__title h2 { font-size: 24px; }
   .strip--host .qr-plate { justify-self: center; }
