@@ -53,8 +53,9 @@
   --gutter: clamp(16px, 3.4vw, 48px);
   --max: 1344px;
   --gap: clamp(10px, 2.2vw, 32px);
-  /* The digits fill whatever height is left once the strip below has its room. */
-  --box-h: clamp(150px, calc(100dvh - 560px), 312px);
+  /* The digits take the height left once the strip below has its room, up to what four
+     digits need: taller boxes only pushed the strip under the fold. */
+  --box-h: clamp(150px, calc(100dvh - 560px), 200px);
 }
 
 /* Work mode: only words. */
