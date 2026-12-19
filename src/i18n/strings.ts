@@ -9,7 +9,7 @@
 export const en = {
   "app.back": "Back to start",
   "app.endSession": "End session",
-  "app.footer": "Browser to browser. Files never touch a server.",
+  "app.footer": "End-to-end encrypted. No accounts, no stored files.",
   "app.privacy": "Privacy",
   "app.language": "切換到中文",
   "app.languageShort": "中文",
@@ -45,7 +45,7 @@ export const en = {
   "landing.qrHint": "Or scan the QR code on the other screen — no typing needed.",
   "landing.receiveQr": "Receive from phone (QR)",
   "landing.sendTitle": "Or, send",
-  "landing.dropAnywhere": "Drop files or folders anywhere, or paste with Ctrl+V",
+  "landing.dropAnywhere": "Drop files or folders anywhere, or paste images with Ctrl+V (adds to queue)",
   "landing.dropRelease": "Let go to add them",
   "landing.chooseFiles": "Choose files",
   "landing.textPlaceholder": "Or type, or paste a link",
@@ -53,8 +53,10 @@ export const en = {
   "landing.getCode": "Get a code →",
   "landing.staged": "{count} file(s) · {size}",
   "landing.clear": "Clear",
-  "landing.limitDisk": "Files are limited only by the receiving device's free disk space.",
-  "landing.limitSize": "Up to {size} per file.",
+  "landing.limitDisk":
+    "Receive limit depends on this device's storage (pick a folder for unlimited space; sending has no limit).",
+  "landing.limitSize":
+    "This device can receive up to {size} per file (browser storage quota; sending has no limit).",
 
   "host.creating": "Getting a code…",
   "host.title": "On the other device, open {host}",
@@ -92,7 +94,9 @@ export const en = {
   "transfer.peerJoined": "A device joined and is receiving. Stop the session if that was not you.",
   "transfer.stop": "Stop",
   "transfer.dismiss": "Dismiss",
-  "transfer.empty": "Nothing has moved yet. Drop files or folders anywhere, paste with Ctrl+V, or type a message.",
+  "transfer.empty":
+    "Nothing has moved yet. Drop files or folders anywhere, paste images with Ctrl+V (sends immediately), or type a message.",
+  "transfer.pasteHint": "Tip: Ctrl+V pastes clipboard images and sends them immediately.",
   "transfer.dropRelease": "Let go to send them",
   "transfer.saveFolder": "Arriving files are written straight into {folder}.",
   "transfer.saveBrowser":
@@ -109,19 +113,23 @@ export const en = {
   "transfer.route": "Route",
   "transfer.savingIn": "Saving to",
   "transfer.browser": "this browser",
-  "transfer.limit": "Per file",
+  "transfer.limit": "Receive limit",
   "transfer.limitDisk": "free disk space",
+  "transfer.limitNote":
+    "Receive limit is calculated from this device's browser storage, so each device may show a different number. Sending has no size limit.",
   "transfer.paired": "Paired device",
   "transfer.burned": "{code} · used up",
   "transfer.relayNote":
     "No direct route was found between these two devices, so this connection runs through a TURN relay and may be slower. Putting both on the same Wi-Fi usually allows a direct one.",
   "transfer.relayR2Note":
-    "Direct route was blocked by the network, so GSend switched to fast end-to-end encrypted relay (4× parallel streams). Encrypted chunks are deleted as soon as they arrive.",
+    "Using fast end-to-end encrypted relay (parallel streams). Encrypted chunks are deleted as soon as they arrive.",
+  "transfer.switchToDirect": "Use direct P2P",
+  "transfer.switchToFastRelay": "Use fast relay",
 
   // The route the bytes actually take, as measured.
   "route.lan": "Direct · same network",
   "route.internet": "Direct",
-  "route.relayR2": "Fast encrypted relay · 4×",
+  "route.relayR2": "Fast encrypted relay",
   "route.relay": "TURN relay",
   "route.unknown": "Connected",
 
@@ -247,7 +255,7 @@ export type MessageKey = keyof typeof en;
 export const zh: Record<MessageKey, string> = {
   "app.back": "回到首頁",
   "app.endSession": "結束連線",
-  "app.footer": "瀏覽器對瀏覽器直接傳送，檔案不經伺服器。",
+  "app.footer": "端對端加密傳送，免帳號，不留存檔案。",
   "app.privacy": "私隱",
   "app.language": "Switch to English",
   "app.languageShort": "EN",
@@ -282,7 +290,7 @@ export const zh: Record<MessageKey, string> = {
   "landing.qrHint": "掃對方畫面上的 QR 也可以，不用打數字。",
   "landing.receiveQr": "手機掃 QR 傳到此機",
   "landing.sendTitle": "或者，傳出",
-  "landing.dropAnywhere": "拖檔案或資料夾到頁面，或按 Ctrl+V 貼上",
+  "landing.dropAnywhere": "拖檔案或資料夾到頁面，或按 Ctrl+V 貼上圖片（加入待傳清單）",
   "landing.dropRelease": "放手就加入",
   "landing.chooseFiles": "揀檔案",
   "landing.textPlaceholder": "或者打字、貼連結",
@@ -290,8 +298,8 @@ export const zh: Record<MessageKey, string> = {
   "landing.getCode": "產生數字碼 →",
   "landing.staged": "{count} 個檔案 · {size}",
   "landing.clear": "清除",
-  "landing.limitDisk": "檔案大小只受接收裝置的剩餘磁碟空間限制。",
-  "landing.limitSize": "每個檔案最大 {size}。",
+  "landing.limitDisk": "接收上限依這部裝置的可用空間而定（揀資料夾即無上限；傳出不設上限）。",
+  "landing.limitSize": "這部裝置單檔最多可接收 {size}（依本機瀏覽器暫存配額計算；傳出不設上限）。",
 
   "host.creating": "正在取得數字碼…",
   "host.title": "在另一部裝置打開 {host}",
@@ -328,7 +336,8 @@ export const zh: Record<MessageKey, string> = {
   "transfer.peerJoined": "有一部裝置已加入並開始接收。如果不是你，請立即中止這次連線。",
   "transfer.stop": "中止",
   "transfer.dismiss": "知道了",
-  "transfer.empty": "還未有東西傳過。拖檔案或資料夾到頁面、按 Ctrl+V 貼上截圖，或者打字傳過去。",
+  "transfer.empty": "還未有東西傳過。拖檔案或資料夾到頁面、打字傳送，或按 Ctrl+V 貼上圖片（注意：貼上後會立即傳送）。",
+  "transfer.pasteHint": "提示：按 Ctrl+V 可貼上剪貼簿圖片，貼上後會立即傳送。",
   "transfer.dropRelease": "放手就傳送",
   "transfer.saveFolder": "收到的檔案會直接寫入「{folder}」。",
   "transfer.saveBrowser": "收到的檔案先存在這個瀏覽器裏，重新載入也不會不見，直到你按「儲存」。",
@@ -344,18 +353,21 @@ export const zh: Record<MessageKey, string> = {
   "transfer.route": "路線",
   "transfer.savingIn": "存到",
   "transfer.browser": "這個瀏覽器",
-  "transfer.limit": "每個檔案上限",
+  "transfer.limit": "本機接收上限",
   "transfer.limitDisk": "接收裝置的磁碟空間",
+  "transfer.limitNote": "接收上限依這部裝置的瀏覽器剩餘暫存空間計算，因此兩部裝置顯示不同屬正常；傳出檔案不設上限。",
   "transfer.paired": "已配對裝置",
   "transfer.burned": "{code}（已作廢）",
   "transfer.relayNote":
     "這兩部裝置之間找不到直接路線，目前改經 TURN 中繼傳送，速度會較慢。連上同一個 Wi-Fi 通常就能直連。",
   "transfer.relayR2Note":
-    "網絡擋住了直接連線，已自動切換為端對端加密極速中轉（4× 並發），加密分塊收到後即刻刪除。",
+    "正使用端對端加密極速中轉（多線並發），加密分塊收到後會立即刪除。",
+  "transfer.switchToDirect": "改用點對點直連",
+  "transfer.switchToFastRelay": "切換極速中轉",
 
   "route.lan": "直連 · 同一網絡",
   "route.internet": "直連",
-  "route.relayR2": "極速加密中轉 · 4×",
+  "route.relayR2": "極速加密中轉 · 並發",
   "route.relay": "經 TURN 中繼",
   "route.unknown": "已連線",
 

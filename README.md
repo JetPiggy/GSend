@@ -323,16 +323,15 @@ already queued — the same path the landing screen now takes, since a share is 
 statement of intent and should not land on an empty screen. Chromium only: Safari has no
 share target.
 
-**Fast three-tier relay & sub-second pairing.** Mobile carriers put customers behind
-carrier-grade NAT, where STUN hole punching cannot work and WebRTC TURN (especially
-SCTP-over-TCP/TLS) often crawls at a few hundred KB/s. GSend now pre-warms ICE candidates
-while the 4-digit code is displayed, detects symmetric NAT in ~300 ms using both STUN
-servers, and escalates after ~0.8–2 s (instead of 6 s) into a **same-origin E2EE
-Cloudflare R2 HTTP/3 concurrent pipeline** (`4 MiB` AES-256-GCM chunks encrypted in a
-dedicated Web Worker, 4 parallel streams in both directions, deleted immediately after
-delivery). Direct P2P (`lan` / `internet`) still wins whenever possible at zero server
-cost; if a corporate proxy blocks HTTP uploads to `gsend.cc`, the client probes and falls
-back automatically to **Cloudflare Realtime TURN**.
+**Fast default E2EE relay & automatic WebRTC fallback.** Real-world testing showed that
+single-stream WebRTC DataChannels often plateau around 1.5–3.5 MB/s across desktop and
+mobile browsers even on Wi-Fi, while concurrent HTTP/3 delivers 10–30+ MB/s. GSend now
+connects in under 0.5 seconds by default over a **same-origin E2EE Cloudflare R2 HTTP/3
+concurrent pipeline** (`8 MiB` AES-256-GCM chunks encrypted in a dedicated Web Worker,
+6 parallel streams on desktop / 4 on mobile, deleted immediately after delivery, with a
+1-day lifecycle backstop). If a network proxy blocks HTTP uploads to `gsend.cc`, the peer
+is an older tab, or the user switches to direct P2P (`?p2p=force` or the in-session
+toggle), GSend seamlessly falls back to WebRTC direct and **Cloudflare Realtime TURN**.
 
 **Nearby discovery on the same network.** While GSend's home screen is open in the
 foreground (active within 10 minutes), devices sharing the same public IPv4 `/32` or IPv6

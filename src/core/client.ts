@@ -164,6 +164,12 @@ const PATH_SETTLE_MS = 5_000;
  */
 const RELAY_AFTER_MS = 2_000;
 const SYMMETRIC_RELAY_AFTER_MS = 800;
+/**
+ * When E2EE R2 is the default transport, wait at most this long for both peers'
+ * ECDH keys and R2 grant before falling back to WebRTC (covers older cached tabs
+ * that do not speak E2EE R2 or environments where R2 is unconfigured).
+ */
+const R2_FALLBACK_TO_P2P_MS = 1_500;
 
 /** Endings where a paired device was never reached, so calling it again can still work. */
 const DEVICE_RETRY_REASONS: ReadonlySet<MessageKey> = new Set([
@@ -853,6 +859,30 @@ ${tidy}` : tidy;
     this.handshake?.consent();
   }
 
+  /** Switch an active R2 session to pure WebRTC P2P (with TURN fallback). */
+  switchToDirect(): void {
+    if (!this.r2Active) return;
+    this.onR2Blocked(true);
+  }
+
+  /** Switch an active WebRTC session to the high-speed E2EE R2 pipeline. */
+  switchToFastRelay(): void {
+    if (this.r2Active || !this.peerPresent) return;
+    this.r2Blocked = false;
+    this.peer?.close();
+    this.peer = null;
+    this.openChannels = null;
+    this.channelsOpen = false;
+    this.path = null;
+    this.connection = "connecting";
+    this.transfer.detach();
+    this.requestRelayGrant();
+    void this.announceE2eeKey();
+    this.relayDue = true;
+    void this.tryEngageR2();
+    this.emitNow();
+  }
+
   dismissNotice(): void {
     this.notice = null;
     this.emitNow();
@@ -1003,9 +1033,8 @@ ${tidy}` : tidy;
       this.announceInstance();
       void this.announceE2eeKey();
       void this.startPeer();
-    } else if (msg.role === "host" && !this.peer) {
-      // Pre-warm RTCPeerConnection while the 4-digit code is displayed so local host &
-      // STUN candidates are already gathered the instant the guest enters the 4th digit.
+    } else if (msg.role === "host" && !this.peer && !this.preferR2()) {
+      // Pre-warm RTCPeerConnection when P2P-first mode is forced.
       void this.startPeer(true);
     }
 
@@ -1123,9 +1152,18 @@ ${tidy}` : tidy;
     else this.signaling.send({ t: "relay-grant" });
   }
 
+  private preferR2(): boolean {
+    return !this.r2Blocked && !isRelayForced() && !isP2pForced();
+  }
+
   private deliverRelayGrant(grant: RelayGrant | null): void {
     this.relayGrant = grant;
-    if ((this.relayDue || this.peerR2Ready || isR2Forced()) && !this.channelsOpen) {
+    if (!grant && this.preferR2() && this.peerPresent && !this.channelsOpen && !this.peer) {
+      // R2 is unconfigured; fall back to WebRTC immediately instead of waiting.
+      this.onR2Blocked(false);
+      return;
+    }
+    if ((this.preferR2() || this.relayDue || this.peerR2Ready) && this.peerPresent && !this.channelsOpen) {
       void this.tryEngageR2();
     }
   }
@@ -1182,7 +1220,7 @@ ${tidy}` : tidy;
         .derive(control.e2eePub)
         .then(() => {
           if (epoch !== this.sessionEpoch) return;
-          if ((this.relayDue || this.peerR2Ready || isR2Forced()) && !this.channelsOpen) {
+          if ((this.preferR2() || this.relayDue || this.peerR2Ready) && !this.channelsOpen) {
             void this.tryEngageR2();
           }
         })
@@ -1196,7 +1234,22 @@ ${tidy}` : tidy;
     }
     if (control?.r2Ready === true) {
       this.peerR2Ready = true;
-      if (!this.channelsOpen && !this.r2Blocked) void this.tryEngageR2();
+      if (this.r2Blocked) {
+        // Tell the peer our network cannot upload over HTTP so both sides agree on WebRTC.
+        this.sendSignal({ r2Blocked: true } satisfies RelayHint);
+        return;
+      }
+      if (!this.channelsOpen) {
+        void this.tryEngageR2();
+      } else if (!this.r2Active && this.relayGrant && this.sessionCrypto?.ready) {
+        // Peer requested switching an existing WebRTC session to fast R2 relay.
+        this.peer?.close();
+        this.peer = null;
+        this.openChannels = null;
+        this.channelsOpen = false;
+        this.transfer.detach();
+        void this.tryEngageR2();
+      }
       return;
     }
     if (control?.r2Blocked === true) {
@@ -1311,7 +1364,6 @@ ${tidy}` : tidy;
     this.ensureCrypto();
 
     const forceTurn = isRelayForced();
-    const forceR2 = isR2Forced() && !forceTurn;
     if (forceTurn) {
       this.relayNeeded = true;
       // When TURN is explicitly forced, wait briefly for credentials so relay-only works.
@@ -1327,9 +1379,13 @@ ${tidy}` : tidy;
     const initialServers =
       this.relayNeeded && this.iceServersFull ? this.iceServersFull : STUN_ONLY;
 
-    if (forceR2 && !prewarm) {
-      this.relayDue = true;
+    // Default path: connect over the same-origin E2EE R2 HTTP/3 concurrent pipeline
+    // for sub-second startup and 10–30+ MB/s throughput on both Wi-Fi and cellular.
+    // Falls back automatically to WebRTC if R2 is unavailable, blocked, or the peer
+    // is an older build that does not speak E2EE R2.
+    if (this.preferR2() && !prewarm) {
       void this.tryEngageR2();
+      if (this.mode === "code" || this.groupAnswered) this.armR2FallbackTimer();
       return;
     }
 
@@ -1384,14 +1440,25 @@ ${tidy}` : tidy;
     }
   }
 
+  private armR2FallbackTimer(): void {
+    if (this.r2Active || this.r2Blocked || this.escalateTimer || this.channelsOpen || this.peer) return;
+    this.escalateTimer = setTimeout(() => {
+      this.escalateTimer = null;
+      if (this.channelsOpen || this.r2Active || this.peer) return;
+      // Peer did not complete E2EE R2 handshake in time (e.g. older tab or R2 offline);
+      // fall back cleanly to WebRTC direct + TURN.
+      this.onR2Blocked(false);
+    }, R2_FALLBACK_TO_P2P_MS);
+  }
+
   private armRelayDeadline(): void {
-    if (this.relayNeeded || this.r2Active || this.escalateTimer || this.channelsOpen) return;
-    if (!this.peer && !isR2Forced()) return;
-    const delay = isR2Forced()
-      ? 0
-      : this.localSymNat || this.remoteSymNat
-        ? SYMMETRIC_RELAY_AFTER_MS
-        : RELAY_AFTER_MS;
+    if (this.preferR2() && !this.peer) {
+      this.armR2FallbackTimer();
+      return;
+    }
+    if (this.relayNeeded || this.r2Active || this.escalateTimer || this.channelsOpen || !this.peer) return;
+    const delay =
+      this.localSymNat || this.remoteSymNat ? SYMMETRIC_RELAY_AFTER_MS : RELAY_AFTER_MS;
     this.escalateTimer = setTimeout(() => {
       this.escalateTimer = null;
       if (this.channelsOpen || this.r2Active) return;
@@ -1497,6 +1564,7 @@ ${tidy}` : tidy;
     if (this.r2Blocked) return;
     this.r2Blocked = true;
     this.r2Starting = false;
+    this.clearEscalateTimer();
     if (notifyPeer) this.sendSignal({ r2Blocked: true } satisfies RelayHint);
 
     if (this.r2Active) {
@@ -1509,12 +1577,14 @@ ${tidy}` : tidy;
       this.forgetUnfinishedHandshake();
     }
 
+    // Fall back to WebRTC direct first (STUN_ONLY), which automatically escalates to
+    // TURN after 2s / 0.8s if direct hole punching cannot connect.
     this.relayNeeded = false;
-    this.relayDue = true;
+    this.relayDue = false;
     if (!this.peer) {
-      void this.startPeer().then(() => this.engageTurnRelay());
+      void this.startPeer();
     } else {
-      this.engageTurnRelay();
+      this.armRelayDeadline();
     }
     this.emitNow();
   }
@@ -2094,10 +2164,10 @@ function isRelayForced(): boolean {
   }
 }
 
-/** Debug switch: ?r2=force exercises the same-origin E2EE R2 HTTP/3 pipeline directly. */
-function isR2Forced(): boolean {
+/** Debug switch: ?p2p=force prefers direct WebRTC P2P ahead of the default E2EE R2 relay. */
+function isP2pForced(): boolean {
   try {
-    return new URLSearchParams(location.search).get("r2") === "force";
+    return new URLSearchParams(location.search).get("p2p") === "force";
   } catch {
     return false;
   }

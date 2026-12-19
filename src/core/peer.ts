@@ -25,11 +25,10 @@ export const STUN_ONLY: IceServer[] = [
 ];
 
 /**
- * Negotiated interop ceiling. Chrome and Firefox comfortably carry 256 KiB SCTP
- * messages (4x fewer frames/syscalls than 60 KiB), while Safari negotiates 64 KiB
- * via `pc.sctp.maxMessageSize` and is clamped automatically in `resolvePayloadSize`.
+ * Conservative Wi-Fi / cross-browser ceiling. 64 KiB avoids multi-hundred-packet SCTP
+ * reassembly stalls on lossy Wi-Fi while still saturating clean links.
  */
-const MAX_PAYLOAD_BYTES = 256 * 1024;
+const MAX_PAYLOAD_BYTES = 64 * 1024;
 const DEFAULT_PAYLOAD_BYTES = 60 * 1024;
 const MIN_PAYLOAD_BYTES = 16 * 1024;
 

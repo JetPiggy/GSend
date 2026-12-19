@@ -9,9 +9,14 @@ import type { SessionCrypto } from "./e2ee";
  * WebRTC TURN SCTP-over-TCP) while keeping all encryption off the main thread.
  */
 
-export const R2_CHUNK_BYTES = 4 * 1024 * 1024;
-export const R2_UPLOAD_CONCURRENCY = 4;
-export const R2_DOWNLOAD_CONCURRENCY = 4;
+export const R2_CHUNK_BYTES = 8 * 1024 * 1024;
+/** Desktops drive 6 parallel HTTP/3 streams; phones stay at 4 to keep RAM comfortable. */
+export function r2Concurrency(): number {
+  if (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches) return 4;
+  return 6;
+}
+export const R2_UPLOAD_CONCURRENCY = r2Concurrency();
+export const R2_DOWNLOAD_CONCURRENCY = r2Concurrency();
 /**
  * How far ahead of receiver storage acks the sender may buffer encrypted chunks in R2.
  * Generous enough that a phone briefly switching to WhatsApp never stalls the sender,

@@ -139,6 +139,7 @@ export default function TransferPanel({ client, state }: Props) {
             />
           </svg>
           <p>{t("landing.dropAnywhere")}</p>
+          <small>{t("transfer.pasteHint")}</small>
           <button type="button" className="btn btn--ghost" onClick={() => fileInput.current?.click()}>
             {t("transfer.chooseFiles")}
           </button>
@@ -171,10 +172,11 @@ export default function TransferPanel({ client, state }: Props) {
           </button>
         )}
 
-        <SessionFacts state={state} i18n={i18n} />
+        <SessionFacts client={client} state={state} i18n={i18n} />
         {/* Explain whichever relay route is active: fast E2EE R2 vs slower TURN fallback. */}
         {state.path === "relay-r2" && <p className="aside-note">{t("transfer.relayR2Note")}</p>}
         {state.path === "relay" && <p className="aside-note">{t("transfer.relayNote")}</p>}
+        {!state.savingTo && <p className="aside-note">{t("transfer.limitNote")}</p>}
         <p className="aside-note">
           {state.savingTo ? t("transfer.saveFolder", { folder: state.savingTo }) : t("transfer.saveBrowser")}
         </p>
@@ -192,7 +194,7 @@ const ROUTE: Record<ConnectionPath, MessageKey> = {
   unknown: "route.unknown",
 };
 
-function SessionFacts({ state, i18n }: { state: Snapshot; i18n: Translator }) {
+function SessionFacts({ client, state, i18n }: { client: GSendClient; state: Snapshot; i18n: Translator }) {
   const { t } = i18n;
   // A device session was never named by a code, so the last line says which paired
   // device this is instead.
@@ -200,7 +202,25 @@ function SessionFacts({ state, i18n }: { state: Snapshot; i18n: Translator }) {
   return (
     <dl className="facts">
       <dt>{t("transfer.route")}</dt>
-      <dd>{state.path ? t(ROUTE[state.path]) : "—"}</dd>
+      <dd>
+        {state.path ? t(ROUTE[state.path]) : "—"}
+        {state.channelsOpen && state.path === "relay-r2" && (
+          <>
+            {" "}
+            <button type="button" className="btn btn--text" onClick={() => client.switchToDirect()}>
+              {t("transfer.switchToDirect")}
+            </button>
+          </>
+        )}
+        {state.channelsOpen && state.path && state.path !== "relay-r2" && (
+          <>
+            {" "}
+            <button type="button" className="btn btn--text" onClick={() => client.switchToFastRelay()}>
+              {t("transfer.switchToFastRelay")}
+            </button>
+          </>
+        )}
+      </dd>
       <dt>{t("transfer.savingIn")}</dt>
       <dd>{state.savingTo ?? t("transfer.browser")}</dd>
       <dt>{t("transfer.limit")}</dt>

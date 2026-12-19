@@ -15,7 +15,7 @@ const DIRECTORY = "incoming";
  * particular. Once per this much keeps a crash from costing more than a moment of the
  * transfer without paying that price several times a second.
  */
-const FLUSH_EVERY_BYTES = 16 * 1024 * 1024;
+const FLUSH_EVERY_BYTES = 64 * 1024 * 1024;
 /**
  * Files left behind by abandoned transfers are swept after this long. It is generous
  * because a completed file sits here until the user saves it, and losing one they
