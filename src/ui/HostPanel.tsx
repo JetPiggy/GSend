@@ -5,6 +5,7 @@ import { formatBytes } from "../core/sink";
 import { useI18n } from "../i18n";
 import CodeBoxes from "./CodeBoxes";
 import { HandNote, Stamps } from "./hand";
+import { formatNearbyLabel } from "./NearbySection";
 import { useWork, withWork } from "./work";
 
 interface Props {
@@ -21,7 +22,7 @@ const JOIN_WINDOW_S = 60;
  * where the send controls were.
  */
 export default function HostPanel({ client, state }: Props) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const work = useWork();
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -91,6 +92,16 @@ export default function HostPanel({ client, state }: Props) {
         </div>
 
         <div className="host__info">
+          {state.nearbyNotified && state.code && (
+            <p className="alert alert--soft" role="status">
+              {state.nearbyNotified.declined
+                ? t("host.nearbyDeclined", { name: formatNearbyLabel(state.nearbyNotified.label, language) })
+                : t("host.nearbyNotified", {
+                    name: formatNearbyLabel(state.nearbyNotified.label, language),
+                    code: state.code,
+                  })}
+            </p>
+          )}
           <p className="host__queued">{queued}</p>
           {link && (
             <button type="button" className="link-copy" onClick={copy}>

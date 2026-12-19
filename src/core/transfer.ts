@@ -8,6 +8,14 @@ import {
   type PeerControl,
   type TransferProblem,
 } from "./protocol";
+import {
+  HttpUploadBlockedError,
+  R2_CHUNK_BYTES,
+  R2_DOWNLOAD_CONCURRENCY,
+  R2_MAX_AHEAD_BYTES,
+  R2_UPLOAD_CONCURRENCY,
+  type R2RelayHandle,
+} from "./relay-transport";
 import type { StoredTransfer } from "./session-store";
 import {
   canAccept,
@@ -23,9 +31,12 @@ import type { SavableFile } from "./save";
 /** How much of the source file to pull into memory at a time before framing it. */
 const READ_BLOCK_BYTES = 4 * 1024 * 1024;
 
-/** Backpressure: stop feeding SCTP above the high mark, resume at the low mark. */
-const HIGH_WATER_BYTES = 8 * 1024 * 1024;
-const LOW_WATER_BYTES = 1 * 1024 * 1024;
+/**
+ * Backpressure for WebRTC DataChannel: lower watermarks avoid multi-second cancel lag
+ * and SCTP bufferbloat while still saturating 100+ MB/s LAN pipes.
+ */
+const HIGH_WATER_BYTES = 3 * 1024 * 1024;
+const LOW_WATER_BYTES = 512 * 1024;
 
 const ACK_INTERVAL_BYTES = 512 * 1024;
 const ACK_INTERVAL_MS = 250;
@@ -53,6 +64,8 @@ export interface TransferView {
   direction: Direction;
   problem?: TransferProblem;
   downloadUrl?: string;
+  /** Inline thumbnail URL for image transfers (outgoing File or finished incoming Blob). */
+  previewUrl?: string;
   /** The person has already saved this one from browser storage, on its own or with the rest. */
   downloaded?: boolean;
   /** Set when the file went straight into the person's own folder, under this name. */
@@ -77,12 +90,29 @@ interface OutgoingTransfer {
   acked: number;
   status: TransferStatus;
   problem?: TransferProblem;
+  previewUrl?: string;
   startedAt: number;
   updatedAt: number;
-  /** Set when the channels dropped: the sender must not resume until the receiver reports its offset. */
+  /** Set when transport dropped: the sender must not resume until the receiver reports its offset. */
   awaitingResume: boolean;
+  /** Abort in-flight HTTP chunk uploads on cancel or transport switch. */
+  abortController?: AbortController;
   /** Releases the pump from whatever it is waiting on; it re-checks why before going on. */
   wake?: () => void;
+}
+
+interface R2ChunkNotice {
+  index: number;
+  offset: number;
+  length: number;
+}
+
+interface IncomingR2State {
+  queue: R2ChunkNotice[];
+  seen: Set<number>;
+  inFlight: number;
+  ready: Map<number, { offset: number; data: Uint8Array }>;
+  abortController: AbortController;
 }
 
 interface IncomingTransfer {
@@ -94,6 +124,7 @@ interface IncomingTransfer {
   status: TransferStatus;
   problem?: TransferProblem;
   downloadUrl?: string;
+  previewUrl?: string;
   /** Kept beside the URL so a batch can be shared without an await in the way. */
   blob?: Blob;
   downloaded: boolean;
@@ -104,7 +135,13 @@ interface IncomingTransfer {
   lastAckBytes: number;
   /** A held-back ack, sent once the throttle allows. */
   ackTimer?: ReturnType<typeof setTimeout>;
+  /** State for concurrent E2EE R2 chunk downloads. */
+  r2?: IncomingR2State;
 }
+
+type TransportBinding =
+  | { kind: "webrtc"; channels: PeerChannels }
+  | { kind: "r2"; relay: R2RelayHandle };
 
 export interface TransferCallbacks {
   sendControl(msg: PeerControl): boolean;
@@ -112,12 +149,20 @@ export interface TransferCallbacks {
   onText(msg: TextMessage): void;
   /** Fired when the set of in-flight transfers changes and is worth persisting. */
   onTransfersChanged(): void;
+  /** Fired whenever the boolean "at least one transfer is actively moving" flips (for WakeLock). */
+  onActiveChange?(active: boolean): void;
+}
+
+function isPreviewableImage(mime: string, name: string): boolean {
+  if (mime.startsWith("image/") && !mime.includes("svg")) return true;
+  return /\.(png|jpe?g|webp|gif|avif|heic)$/i.test(name);
 }
 
 export class TransferEngine {
-  private channels: PeerChannels | null = null;
+  private transport: TransportBinding | null = null;
   private attachWaiters: Array<() => void> = [];
   private nextWireId = 1;
+  private wasActive = false;
 
   private readonly outgoing = new Map<string, OutgoingTransfer>();
   private readonly incoming = new Map<string, IncomingTransfer>();
@@ -146,9 +191,6 @@ export class TransferEngine {
       };
 
       if (stored.savedAs) {
-        // This one was streamed into the person's own folder. A finished file is
-        // already sitting there, so the row comes back for the record; an unfinished
-        // one is gone, because the browser only commits those writes on close.
         if (!stored.done) continue;
         this.incoming.set(stored.id, {
           meta,
@@ -167,17 +209,17 @@ export class TransferEngine {
       }
 
       if (stored.done) {
-        // Finished before the reload and never saved. The bytes are still on disk, so
-        // put the row back with a working download rather than stranding the file.
         const blob = await readCompleted(stored.id, stored.mime);
         if (!blob) continue;
+        const downloadUrl = URL.createObjectURL(blob);
         this.incoming.set(stored.id, {
           meta,
           sink: createCompletedSink(),
           received: stored.size,
           written: stored.size,
           status: "done",
-          downloadUrl: URL.createObjectURL(blob),
+          downloadUrl,
+          previewUrl: isPreviewableImage(stored.mime, stored.name) ? downloadUrl : undefined,
           blob,
           downloaded: stored.downloaded ?? false,
           startedAt: now,
@@ -191,7 +233,6 @@ export class TransferEngine {
       const reopened = await reopenSink(stored.id);
       if (!reopened) continue;
 
-      // Measured from the file itself, so all of it is already on storage.
       const received = Math.min(reopened.received, stored.size);
       this.incoming.set(stored.id, {
         meta,
@@ -209,7 +250,7 @@ export class TransferEngine {
       this.nextWireId = Math.max(this.nextWireId, stored.wireId + 1);
     }
 
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
@@ -217,8 +258,6 @@ export class TransferEngine {
     const rows: StoredTransfer[] = [];
     for (const transfer of this.incoming.values()) {
       const inFlight = transfer.status === "active" || transfer.status === "paused";
-      // Completed files are kept too: until the user saves one it exists only as a
-      // download link, and a reload would otherwise lose a file that did arrive.
       if (!inFlight && transfer.status !== "done") continue;
       rows.push({
         id: transfer.meta.id,
@@ -244,16 +283,21 @@ export class TransferEngine {
   }
 
   attach(channels: PeerChannels): void {
-    this.channels = channels;
     channels.data.bufferedAmountLowThreshold = LOW_WATER_BYTES;
+    this.bindTransport({ kind: "webrtc", channels });
+  }
+
+  attachR2(relay: R2RelayHandle): void {
+    this.bindTransport({ kind: "r2", relay });
+  }
+
+  private bindTransport(next: TransportBinding): void {
+    this.transport = next;
 
     const waiters = this.attachWaiters;
     this.attachWaiters = [];
     for (const wake of waiters) wake();
 
-    // Tell the sender where each interrupted file should pick up again. This is sent
-    // even when empty: a sender waiting on resume needs the empty answer to learn that
-    // the receiver no longer has the file, rather than waiting forever.
     const offsets: Record<string, number> = {};
     for (const [id, transfer] of this.incoming) {
       if (transfer.status === "active" || transfer.status === "paused") {
@@ -263,7 +307,6 @@ export class TransferEngine {
     }
     this.callbacks.sendControl({ t: "resume", offsets });
 
-    // A reload wiped these sends; the peer would otherwise hold a paused row forever.
     for (const fileId of this.lostOutgoing) {
       this.callbacks.sendControl({
         t: "cancel",
@@ -273,28 +316,37 @@ export class TransferEngine {
     }
     this.lostOutgoing = [];
 
-    this.callbacks.onChange();
+    this.notifyChange();
   }
 
   detach(): void {
-    this.channels = null;
+    this.transport = null;
     for (const transfer of this.outgoing.values()) {
+      transfer.abortController?.abort();
+      transfer.abortController = undefined;
       if (transfer.status === "active") {
         transfer.status = "paused";
         transfer.awaitingResume = true;
-        // No ack will come over a dead channel; the pump goes to wait for the resume.
         transfer.wake?.();
       }
     }
     for (const transfer of this.incoming.values()) {
+      transfer.r2?.abortController.abort();
+      transfer.r2 = undefined;
       if (transfer.status === "active") transfer.status = "paused";
     }
-    this.callbacks.onChange();
+    this.notifyChange();
   }
 
   reset(): void {
-    this.channels = null;
+    this.transport = null;
+    for (const transfer of this.outgoing.values()) {
+      transfer.abortController?.abort();
+      if (transfer.previewUrl) URL.revokeObjectURL(transfer.previewUrl);
+    }
     for (const transfer of this.incoming.values()) {
+      transfer.r2?.abortController.abort();
+      if (transfer.ackTimer) clearTimeout(transfer.ackTimer);
       if (transfer.downloadUrl) URL.revokeObjectURL(transfer.downloadUrl);
     }
     this.outgoing.clear();
@@ -302,7 +354,7 @@ export class TransferEngine {
     this.wireIndex.clear();
     this.attachWaiters = [];
     this.lostOutgoing = [];
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
@@ -316,6 +368,7 @@ export class TransferEngine {
       status: t.status,
       direction: "send" as const,
       problem: t.problem,
+      previewUrl: t.previewUrl,
       startedAt: t.startedAt,
       updatedAt: t.updatedAt,
     }));
@@ -332,6 +385,7 @@ export class TransferEngine {
       direction: "receive" as const,
       problem: t.problem,
       downloadUrl: t.downloadUrl,
+      previewUrl: t.previewUrl,
       downloaded: t.downloaded,
       savedAs: t.savedAs,
       startedAt: t.startedAt,
@@ -349,24 +403,15 @@ export class TransferEngine {
     return files;
   }
 
-  /**
-   * Remembered across a reload too, so "save all" on a restored session does not hand
-   * over again the files that were already saved before it.
-   */
   markDownloaded(fileId: string, savedAs?: string): void {
     const transfer = this.incoming.get(fileId);
     if (!transfer || transfer.downloaded) return;
     transfer.downloaded = true;
     if (savedAs) transfer.savedAs = savedAs;
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
-  /**
-   * Sending reads from disk and stores nothing, so nothing here depends on how much
-   * room this device has. Only the receiver can judge whether a file will fit, and it
-   * refuses on its own terms in `onOffer`.
-   */
   sendFiles(files: File[]): void {
     if (files.length === 0) return;
 
@@ -381,13 +426,18 @@ export class TransferEngine {
     }));
 
     metas.forEach((meta, index) => {
+      const file = files[index];
+      const previewUrl = isPreviewableImage(meta.mime, meta.name)
+        ? URL.createObjectURL(file)
+        : undefined;
       this.outgoing.set(meta.id, {
         meta,
-        file: files[index],
+        file,
         batchId,
         sent: 0,
         acked: 0,
         status: "pending",
+        previewUrl,
         startedAt: now,
         updatedAt: now,
         awaitingResume: false,
@@ -395,7 +445,7 @@ export class TransferEngine {
     });
 
     this.callbacks.sendControl({ t: "offer", batchId, files: metas });
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
@@ -410,6 +460,7 @@ export class TransferEngine {
     if (outgoing && outgoing.status !== "done") {
       outgoing.status = "cancelled";
       outgoing.updatedAt = Date.now();
+      outgoing.abortController?.abort();
       outgoing.wake?.();
       this.callbacks.sendControl({ t: "cancel", fileId, reason: "sender-cancelled" });
     }
@@ -418,12 +469,14 @@ export class TransferEngine {
     if (incoming && incoming.status !== "done") {
       incoming.status = "cancelled";
       incoming.updatedAt = Date.now();
+      incoming.r2?.abortController.abort();
+      incoming.r2 = undefined;
       this.wireIndex.delete(incoming.meta.wireId);
       void incoming.sink.abort();
       this.callbacks.sendControl({ t: "cancel", fileId, reason: "receiver-cancelled" });
     }
 
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
@@ -454,6 +507,9 @@ export class TransferEngine {
       case "resume":
         this.onResume(msg.offsets);
         break;
+      case "r2-chunk":
+        this.onR2Chunk(msg.fileId, msg.index, msg.offset, msg.length);
+        break;
       case "text":
         this.callbacks.onText({ id: msg.id, body: msg.body, at: msg.at, mine: false });
         break;
@@ -473,18 +529,23 @@ export class TransferEngine {
     if (!transfer || transfer.status === "cancelled" || transfer.status === "done") return;
 
     const payload = new Uint8Array(frame, HEADER_BYTES);
+    this.acceptOrderedBytes(fileId, transfer, header.offset, payload);
+  }
 
-    // The channel is ordered and reliable, so bytes arrive contiguously and a single
-    // watermark is a valid resume point. A rewind only happens right after a resume,
-    // where the overlap is data we already hold.
-    const skip = transfer.received - header.offset;
+  private acceptOrderedBytes(
+    fileId: string,
+    transfer: IncomingTransfer,
+    offset: number,
+    payload: Uint8Array,
+  ): void {
+    const skip = transfer.received - offset;
     if (skip < 0) {
       this.failIncoming(transfer, fileId, "stream-gap");
       return;
     }
     if (skip >= payload.byteLength) return;
 
-    const slice = payload.subarray(skip);
+    const slice = skip === 0 ? payload : payload.subarray(skip);
     const writeAt = transfer.received;
     transfer.status = "active";
     transfer.received += slice.byteLength;
@@ -498,16 +559,101 @@ export class TransferEngine {
 
     if (transfer.received >= transfer.meta.size) void this.completeIncoming(fileId, transfer);
 
-    this.callbacks.onChange();
+    this.notifyChange();
   }
 
   /** Writes land in order, so each one settling moves a single watermark on. */
   private onWritten(fileId: string, transfer: IncomingTransfer, end: number): void {
     transfer.written = Math.max(transfer.written, end);
-    // Every frame of a batch settles in the same moment. Deciding after all of them
-    // have, rather than on the first, reports the whole batch in one ack.
     queueMicrotask(() => this.maybeAck(fileId, transfer));
   }
+
+  // --- R2 concurrent receiver ----------------------------------------------
+
+  private onR2Chunk(fileId: string, index: number, offset: number, length: number): void {
+    const transfer = this.incoming.get(fileId);
+    if (!transfer || transfer.status === "cancelled" || transfer.status === "done") return;
+    if (offset + length <= transfer.received) {
+      // Already written before a reconnect; delete any duplicate from R2.
+      if (this.transport?.kind === "r2") this.transport.relay.deleteChunk(fileId, index);
+      return;
+    }
+
+    if (!transfer.r2) {
+      transfer.r2 = {
+        queue: [],
+        seen: new Set(),
+        inFlight: 0,
+        ready: new Map(),
+        abortController: new AbortController(),
+      };
+    }
+
+    if (transfer.r2.seen.has(index)) return;
+    transfer.r2.seen.add(index);
+    transfer.r2.queue.push({ index, offset, length });
+    // Keep queue ordered by offset so the earliest missing chunks always download first.
+    transfer.r2.queue.sort((a, b) => a.offset - b.offset);
+    this.pumpR2Downloads(fileId, transfer);
+  }
+
+  private pumpR2Downloads(fileId: string, transfer: IncomingTransfer): void {
+    const state = transfer.r2;
+    const binding = this.transport;
+    if (!state || !binding || binding.kind !== "r2") return;
+    if (transfer.status === "cancelled" || transfer.status === "done" || transfer.status === "error") return;
+
+    while (state.inFlight < R2_DOWNLOAD_CONCURRENCY && state.queue.length > 0) {
+      const item = state.queue.shift()!;
+      state.inFlight += 1;
+      const relay = binding.relay;
+      const signal = state.abortController.signal;
+
+      void relay
+        .downloadChunk(fileId, item.index, item.offset, signal)
+        .then((bytes) => {
+          state.inFlight -= 1;
+          if (transfer.r2 !== state || transfer.status === "cancelled" || transfer.status === "error") return;
+          state.ready.set(item.offset, { offset: item.offset, data: bytes });
+          relay.deleteChunk(fileId, item.index);
+          this.flushReadyR2Chunks(fileId, transfer, state);
+          this.pumpR2Downloads(fileId, transfer);
+        })
+        .catch((err: unknown) => {
+          state.inFlight -= 1;
+          if ((err as DOMException)?.name === "AbortError") return;
+          if (transfer.r2 !== state || transfer.status === "cancelled") return;
+          this.failIncoming(transfer, fileId, "stream-gap");
+        });
+    }
+  }
+
+  private flushReadyR2Chunks(
+    fileId: string,
+    transfer: IncomingTransfer,
+    state: IncomingR2State,
+  ): void {
+    while (true) {
+      // Find a chunk that covers `transfer.received`.
+      let nextKey: number | null = null;
+      for (const [offset, entry] of state.ready) {
+        if (offset <= transfer.received && offset + entry.data.byteLength > transfer.received) {
+          nextKey = offset;
+          break;
+        }
+        if (offset + entry.data.byteLength <= transfer.received) {
+          state.ready.delete(offset);
+        }
+      }
+      if (nextKey === null) break;
+      const chunk = state.ready.get(nextKey)!;
+      state.ready.delete(nextKey);
+      this.acceptOrderedBytes(fileId, transfer, chunk.offset, chunk.data);
+      if (transfer.status !== "active") break;
+    }
+  }
+
+  // --- offer / accept ------------------------------------------------------
 
   private async onOffer(batchId: string, files: FileMeta[]): Promise<void> {
     const now = Date.now();
@@ -520,16 +666,13 @@ export class TransferEngine {
         continue;
       }
 
-      // Only this side knows how much room it has, so the refusal belongs here rather
-      // than on the sender, which cannot see the receiving device's storage.
       if (!(await canAccept(meta.size))) {
-        // Naming the limit makes a wrong refusal self-diagnosing instead of a mystery.
         const limit = Math.round(maxFileBytes() / 1024 / 1024);
         this.callbacks.sendControl({ t: "cancel", fileId: meta.id, reason: "too-large", limit });
         continue;
       }
 
-      this.incoming.set(meta.id, {
+      const incoming: IncomingTransfer = {
         meta,
         sink: await createSink(meta.id, meta.name),
         received: 0,
@@ -540,95 +683,233 @@ export class TransferEngine {
         updatedAt: now,
         lastAckAt: 0,
         lastAckBytes: 0,
-      });
+      };
+      this.incoming.set(meta.id, incoming);
       this.wireIndex.set(meta.wireId, meta.id);
       offsets[meta.id] = 0;
+
+      if (meta.size === 0) {
+        void this.completeIncoming(meta.id, incoming);
+      }
     }
 
     this.callbacks.sendControl({ t: "accept", batchId, offsets });
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
   private async onAccept(batchId: string, offsets: Record<string, number>): Promise<void> {
-    const queue = [...this.outgoing.entries()].filter(
-      ([, t]) => t.batchId === batchId && t.status === "pending",
-    );
+    const queue = [...this.outgoing.entries()]
+      .filter(([, t]) => t.batchId === batchId && t.status === "pending")
+      // Small-file priority: photos/docs finish right away instead of queuing behind a 5 GB video.
+      .sort(([, a], [, b]) => a.meta.size - b.meta.size);
 
     for (const [fileId, transfer] of queue) {
       transfer.sent = offsets[fileId] ?? 0;
       transfer.acked = transfer.sent;
       transfer.status = "active";
+      if (transfer.meta.size === 0) {
+        transfer.status = "done";
+        this.notifyChange();
+        continue;
+      }
       await this.pump(transfer);
     }
   }
 
-  /** Read through a call so narrowing does not survive the awaits in `pump`. */
   private stopped(transfer: OutgoingTransfer): boolean {
-    return transfer.status === "cancelled" || transfer.status === "error";
+    return transfer.status === "cancelled" || transfer.status === "error" || transfer.status === "done";
   }
 
   private async pump(transfer: OutgoingTransfer): Promise<void> {
     while (transfer.sent < transfer.meta.size) {
       if (this.stopped(transfer)) return;
 
-      const channels = await this.waitForChannels();
+      const binding = await this.waitForTransport();
       if (transfer.awaitingResume) {
         await this.waitForResume(transfer);
         if (this.stopped(transfer)) return;
         continue;
       }
 
-      const blockEnd = Math.min(transfer.sent + READ_BLOCK_BYTES, transfer.meta.size);
-      let block: ArrayBuffer;
-      try {
-        block = await transfer.file.slice(transfer.sent, blockEnd).arrayBuffer();
-      } catch {
-        transfer.status = "error";
-        transfer.problem = { code: "read-failed" };
-        this.callbacks.onChange();
-        return;
-      }
-
-      const blockStart = transfer.sent;
-      let cursor = 0;
-
-      while (cursor < block.byteLength) {
-        if (this.stopped(transfer)) return;
-        // Identity, not just presence: after a reconnect `this.channels` is a different
-        // object and the one captured above is dead.
-        if (this.channels !== channels || transfer.awaitingResume) break;
-
-        await this.waitForWindow(transfer, channels);
-        if (this.stopped(transfer)) return;
-        await this.waitForDrain(channels);
-        if (this.channels !== channels || transfer.awaitingResume) break;
-
-        const size = Math.min(channels.maxPayload, block.byteLength - cursor);
-        const frame = new Uint8Array(HEADER_BYTES + size);
-        encodeHeader(frame, transfer.meta.wireId, blockStart + cursor);
-        frame.set(new Uint8Array(block, cursor, size), HEADER_BYTES);
-
-        try {
-          channels.data.send(frame.buffer as ArrayBuffer);
-        } catch {
-          break;
-        }
-
-        cursor += size;
-        transfer.sent = blockStart + cursor;
-        transfer.updatedAt = Date.now();
-        this.callbacks.onChange();
+      if (binding.kind === "r2") {
+        await this.pumpR2(transfer, binding);
+      } else {
+        await this.pumpWebRtc(transfer, binding);
       }
     }
   }
 
-  /** Waits out any number of reconnections rather than abandoning the transfer. */
-  private async waitForChannels(): Promise<PeerChannels> {
-    while (!this.channels) {
+  private async pumpWebRtc(
+    transfer: OutgoingTransfer,
+    binding: Extract<TransportBinding, { kind: "webrtc" }>,
+  ): Promise<void> {
+    const { channels } = binding;
+    const blockEnd = Math.min(transfer.sent + READ_BLOCK_BYTES, transfer.meta.size);
+    let block: ArrayBuffer;
+    try {
+      block = await transfer.file.slice(transfer.sent, blockEnd).arrayBuffer();
+    } catch {
+      transfer.status = "error";
+      transfer.problem = { code: "read-failed" };
+      this.notifyChange();
+      return;
+    }
+
+    const blockStart = transfer.sent;
+    const blockView = new Uint8Array(block);
+    let cursor = 0;
+
+    // Reuse a single scratch frame buffer across the block to slash GC pressure on mobile.
+    const frameBuf = new Uint8Array(HEADER_BYTES + channels.maxPayload);
+
+    while (cursor < block.byteLength) {
+      if (this.stopped(transfer)) return;
+      if (this.transport !== binding || transfer.awaitingResume) return;
+
+      if (transfer.sent - transfer.acked > ACK_WINDOW_BYTES) {
+        await this.waitForWindow(transfer, binding, ACK_WINDOW_BYTES);
+        if (this.stopped(transfer) || this.transport !== binding || transfer.awaitingResume) return;
+      }
+      if (channels.data.bufferedAmount > HIGH_WATER_BYTES) {
+        await this.waitForDrain(channels);
+        if (this.transport !== binding || transfer.awaitingResume) return;
+      }
+
+      const size = Math.min(channels.maxPayload, block.byteLength - cursor);
+      const total = HEADER_BYTES + size;
+      encodeHeader(frameBuf, transfer.meta.wireId, blockStart + cursor);
+      frameBuf.set(blockView.subarray(cursor, cursor + size), HEADER_BYTES);
+
+      try {
+        // send() copies synchronously into the browser's SCTP buffer, so passing a subarray view is safe.
+        channels.data.send(frameBuf.subarray(0, total));
+      } catch {
+        return;
+      }
+
+      cursor += size;
+      transfer.sent = blockStart + cursor;
+      transfer.updatedAt = Date.now();
+      this.notifyChange();
+    }
+  }
+
+  private async pumpR2(
+    transfer: OutgoingTransfer,
+    binding: Extract<TransportBinding, { kind: "r2" }>,
+  ): Promise<void> {
+    const { relay } = binding;
+    const totalChunks = Math.ceil(transfer.meta.size / R2_CHUNK_BYTES);
+    const startIndex = Math.floor(transfer.sent / R2_CHUNK_BYTES);
+    const controller = new AbortController();
+    transfer.abortController = controller;
+
+    let nextIndex = startIndex;
+    let completedBytes = startIndex * R2_CHUNK_BYTES;
+    let httpBlocked = false;
+    let fatalError = false;
+
+    const worker = async (): Promise<void> => {
+      while (true) {
+        if (
+          this.stopped(transfer) ||
+          this.transport !== binding ||
+          transfer.awaitingResume ||
+          httpBlocked ||
+          fatalError
+        ) {
+          return;
+        }
+
+        const index = nextIndex;
+        if (index >= totalChunks) return;
+        nextIndex += 1;
+
+        const offset = index * R2_CHUNK_BYTES;
+        const end = Math.min(offset + R2_CHUNK_BYTES, transfer.meta.size);
+        const length = end - offset;
+
+        // Respect receiver window for very large files so R2 buffer stays bounded,
+        // while allowing up to 128 MiB ahead so brief phone app switches never stall upload.
+        if (offset - transfer.acked > R2_MAX_AHEAD_BYTES) {
+          await this.waitForWindow(transfer, binding, R2_MAX_AHEAD_BYTES, offset);
+          if (
+            this.stopped(transfer) ||
+            this.transport !== binding ||
+            transfer.awaitingResume ||
+            httpBlocked ||
+            fatalError
+          ) {
+            return;
+          }
+        }
+
+        let plain: ArrayBuffer;
+        try {
+          plain = await transfer.file.slice(offset, end).arrayBuffer();
+        } catch {
+          fatalError = true;
+          transfer.status = "error";
+          transfer.problem = { code: "read-failed" };
+          controller.abort();
+          this.notifyChange();
+          return;
+        }
+
+        try {
+          await relay.uploadChunk(transfer.meta.id, index, offset, plain, controller.signal);
+        } catch (err) {
+          if (err instanceof HttpUploadBlockedError) {
+            httpBlocked = true;
+            transfer.awaitingResume = true;
+            controller.abort();
+            return;
+          }
+          if ((err as DOMException)?.name === "AbortError") return;
+          fatalError = true;
+          transfer.status = "error";
+          transfer.problem = { code: "stream-gap" };
+          controller.abort();
+          this.callbacks.sendControl({ t: "cancel", fileId: transfer.meta.id, reason: "stream-gap" });
+          this.notifyChange();
+          return;
+        }
+
+        if (this.stopped(transfer) || this.transport !== binding) return;
+
+        completedBytes = Math.min(transfer.meta.size, completedBytes + length);
+        transfer.sent = Math.max(transfer.sent, completedBytes);
+        transfer.updatedAt = Date.now();
+        this.callbacks.sendControl({
+          t: "r2-chunk",
+          fileId: transfer.meta.id,
+          index,
+          offset,
+          length,
+        });
+        this.notifyChange();
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(R2_UPLOAD_CONCURRENCY, totalChunks - startIndex) }, () =>
+      worker(),
+    );
+    await Promise.all(workers);
+    if (transfer.abortController === controller) transfer.abortController = undefined;
+
+    if (!httpBlocked && !fatalError && !this.stopped(transfer) && this.transport === binding) {
+      transfer.sent = transfer.meta.size;
+      transfer.updatedAt = Date.now();
+      this.notifyChange();
+    }
+  }
+
+  private async waitForTransport(): Promise<TransportBinding> {
+    while (!this.transport) {
       await new Promise<void>((resolve) => this.attachWaiters.push(resolve));
     }
-    return this.channels;
+    return this.transport;
   }
 
   private async waitForResume(transfer: OutgoingTransfer): Promise<void> {
@@ -638,22 +919,21 @@ export class TransferEngine {
     transfer.wake = undefined;
   }
 
-  /**
-   * Acks count what the receiver has stored, so a gap this wide means its disk is
-   * falling behind the link, and sending on would only pile the difference up in its
-   * memory. An ack wakes this, as do a cancel, a dropped channel and a resume. The
-   * timeout is the same backstop as in `waitForDrain`: should acks stop altogether, the
-   * file trickles on rather than hanging. Older receivers ack on arrival instead, which
-   * keeps them well inside the window, so they never wait here.
-   */
-  private async waitForWindow(transfer: OutgoingTransfer, channels: PeerChannels): Promise<void> {
-    while (transfer.sent - transfer.acked > ACK_WINDOW_BYTES) {
-      if (this.stopped(transfer) || this.channels !== channels || transfer.awaitingResume) return;
+  private async waitForWindow(
+    transfer: OutgoingTransfer,
+    binding: TransportBinding,
+    windowBytes: number,
+    headBytes?: number,
+  ): Promise<void> {
+    while ((headBytes ?? transfer.sent) - transfer.acked > windowBytes) {
+      if (this.stopped(transfer) || this.transport !== binding || transfer.awaitingResume) return;
 
       const woken = await new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => resolve(false), DRAIN_TIMEOUT_MS);
+        const prev = transfer.wake;
         transfer.wake = () => {
           clearTimeout(timer);
+          prev?.();
           resolve(true);
         };
       });
@@ -662,11 +942,6 @@ export class TransferEngine {
     }
   }
 
-  /**
-   * A closed channel never fires `bufferedamountlow`, so waiting on that alone would
-   * strand the pump on a connection that died mid-block. Closure wakes it too, and the
-   * timeout is a backstop for anything neither event covers.
-   */
   private async waitForDrain(channels: PeerChannels): Promise<void> {
     if (channels.data.readyState !== "open") return;
     if (channels.data.bufferedAmount <= HIGH_WATER_BYTES) return;
@@ -692,7 +967,6 @@ export class TransferEngine {
 
       const offset = offsets[fileId];
       if (offset === undefined) {
-        // The receiver no longer knows about this file (it reloaded); stop sending it.
         transfer.status = "cancelled";
         transfer.problem = { code: "peer-lost" };
       } else {
@@ -705,7 +979,7 @@ export class TransferEngine {
       transfer.updatedAt = Date.now();
       transfer.wake?.();
     }
-    this.callbacks.onChange();
+    this.notifyChange();
   }
 
   private onAck(fileId: string, received: number): void {
@@ -722,7 +996,8 @@ export class TransferEngine {
     transfer.sent = transfer.meta.size;
     transfer.acked = transfer.meta.size;
     transfer.updatedAt = Date.now();
-    this.callbacks.onChange();
+    transfer.wake?.();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
@@ -731,26 +1006,22 @@ export class TransferEngine {
     if (outgoing && outgoing.status !== "done") {
       outgoing.status = "cancelled";
       outgoing.problem = problem;
+      outgoing.abortController?.abort();
       outgoing.wake?.();
     }
     const incoming = this.incoming.get(fileId);
     if (incoming && incoming.status !== "done") {
       incoming.status = "cancelled";
       incoming.problem = problem;
+      incoming.r2?.abortController.abort();
+      incoming.r2 = undefined;
       this.wireIndex.delete(incoming.meta.wireId);
       void incoming.sink.abort();
     }
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
-  /**
-   * Acks report what has reached storage, not what has arrived: the sender holds back
-   * once too much is unacknowledged, and that is what keeps a disk slower than the link
-   * from queueing the difference here in memory. Throttled, but never dropped. A write
-   * that lands inside the interval is reported when it ends, because the sender may be
-   * waiting on exactly that ack, with nothing in flight that would prompt another.
-   */
   private maybeAck(fileId: string, transfer: IncomingTransfer): void {
     if (transfer.status !== "active" || transfer.written <= transfer.lastAckBytes) return;
 
@@ -767,46 +1038,71 @@ export class TransferEngine {
 
     clearTimeout(transfer.ackTimer);
     transfer.ackTimer = undefined;
-    // The field keeps its old name, so a sender from before this reads it all the same.
     if (!this.callbacks.sendControl({ t: "ack", fileId, received: transfer.written })) return;
     transfer.lastAckAt = now;
     transfer.lastAckBytes = transfer.written;
   }
 
   private async completeIncoming(fileId: string, transfer: IncomingTransfer): Promise<void> {
+    if (transfer.status === "done" || transfer.status === "cancelled" || transfer.status === "error") return;
+    transfer.status = "done";
+    transfer.r2 = undefined;
     try {
       const blob = await transfer.sink.finish(transfer.meta.mime);
-      // A null blob means the bytes went straight into the person's folder; there is
-      // nothing to hand back, only the name to tell them where to look.
       if (blob) {
         transfer.blob = blob;
         transfer.downloadUrl = URL.createObjectURL(blob);
-      } else transfer.savedAs = transfer.sink.savedAs ?? transfer.meta.name;
-      transfer.status = "done";
+        if (isPreviewableImage(transfer.meta.mime, transfer.meta.name)) {
+          transfer.previewUrl = transfer.downloadUrl;
+        }
+      } else {
+        transfer.savedAs = transfer.sink.savedAs ?? transfer.meta.name;
+      }
       transfer.updatedAt = Date.now();
       this.wireIndex.delete(transfer.meta.wireId);
       this.callbacks.sendControl({ t: "done", fileId });
     } catch {
+      transfer.status = "active";
       this.failIncoming(transfer, fileId, "assemble-failed");
+      return;
     }
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
   }
 
   private failIncoming(transfer: IncomingTransfer, fileId: string, code: CancelCode): void {
-    // Writes still queued when a file is cancelled can fail after the fact; the file
-    // already ended, and that ending is the one to keep.
     if (transfer.status === "cancelled" || transfer.status === "error" || transfer.status === "done") {
       return;
     }
     transfer.status = "error";
     transfer.problem = { code };
     transfer.updatedAt = Date.now();
+    transfer.r2?.abortController.abort();
+    transfer.r2 = undefined;
     this.wireIndex.delete(transfer.meta.wireId);
     void transfer.sink.abort();
     this.callbacks.sendControl({ t: "cancel", fileId, reason: code });
-    this.callbacks.onChange();
+    this.notifyChange();
     this.callbacks.onTransfersChanged();
+  }
+
+  private notifyChange(): void {
+    const active = this.hasActiveTransfer();
+    if (active !== this.wasActive) {
+      this.wasActive = active;
+      this.callbacks.onActiveChange?.(active);
+    }
+    this.callbacks.onChange();
+  }
+
+  private hasActiveTransfer(): boolean {
+    for (const t of this.outgoing.values()) {
+      if (t.status === "active") return true;
+    }
+    for (const t of this.incoming.values()) {
+      if (t.status === "active") return true;
+    }
+    return false;
   }
 }
 

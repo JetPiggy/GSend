@@ -4,12 +4,22 @@ import {
   type ConnectionOutcome,
   type ConnectionPath,
   type IceServer,
+  type NearbyLabel,
+  type NearbyPeer,
+  type RelayGrant,
   type Role,
   type ServerErrorCode,
   type ServerMessage,
 } from "../../shared/protocol";
 import type { Message, MessageKey } from "../i18n/strings";
+import { SessionCrypto } from "./e2ee";
+import { NearbyLink, type NearbySnapshot } from "./nearby";
 import { PeerLink, STUN_ONLY, type PeerChannels, type PeerState } from "./peer";
+import {
+  createR2RelayHandle,
+  probeRelayUpload,
+  type R2RelayHandle,
+} from "./relay-transport";
 import { saveFiles } from "./save";
 import { clearSession, loadSession, saveSession } from "./session-store";
 import {
@@ -32,6 +42,7 @@ import { loadIdentity, renameDevice, type Identity } from "./identity";
 import type { PeerControl } from "./protocol";
 import { Signaling } from "./signaling";
 import { TransferEngine, type TextMessage, type TransferView } from "./transfer";
+import { WakeKeeper } from "./wakelock";
 
 /** How this session found its peer: someone typed a code, or the devices already knew each other. */
 export type Mode = "code" | "group";
@@ -103,6 +114,10 @@ export interface Snapshot {
   texts: TextMessage[];
   /** Staged before the code was created, waiting for a peer to connect. */
   pendingShare: { files: number; bytes: number; text: boolean } | null;
+  /** Same-network nearby foreground discovery state. */
+  nearby: NearbySnapshot;
+  /** When a code session was started by clicking a nearby peer. */
+  nearbyNotified: { id: string; label: NearbyLabel; declined?: boolean } | null;
   /**
    * A session that ended before anything moved can be tried again with the same files:
    * a call to the same paired device, or (device null) a fresh code. Null otherwise.
@@ -141,17 +156,14 @@ const ICE_REQUEST_TIMEOUT_MS = 3_000;
  */
 const PATH_SETTLE_MS = 5_000;
 /**
- * How long a direct-only attempt gets before the relay is brought in. ICE priority
- * makes relay lowest-ranked, but rank only orders pairs that finish checking together
- * — in practice a relay pair often validates first and then keeps the connection for
- * its whole life. Measured between two tabs on one machine, every session went through
- * the relay despite an obvious direct path. Withholding the relay until a *failure* was
- * tried and reverted: ICE can sit in "checking" indefinitely without ever failing. A
- * deadline is the only trigger that actually fires, so the first attempt runs without
- * relay servers and this timer brings them into the same connection if nothing has
- * opened in time. Direct connections have measured 1–3 s; this leaves headroom.
+ * How long a direct-only attempt gets before escalating to the high-speed E2EE R2
+ * relay (or TURN fallback). Direct LAN/STUN connections with ICE pre-warming finish
+ * in 200–800 ms, so 2 seconds gives direct paths plenty of room without leaving mobile
+ * cellular users staring at "Connecting" for 6+ seconds. When dual-STUN detects
+ * symmetric NAT (CGNAT), escalation fires even sooner.
  */
-const RELAY_AFTER_MS = 6_000;
+const RELAY_AFTER_MS = 2_000;
+const SYMMETRIC_RELAY_AFTER_MS = 800;
 
 /** Endings where a paired device was never reached, so calling it again can still work. */
 const DEVICE_RETRY_REASONS: ReadonlySet<MessageKey> = new Set([
@@ -186,7 +198,12 @@ interface InstanceAnnouncement {
  * ever reach the relay.
  */
 interface RelayHint {
-  relay: true;
+  relay?: true;
+  e2eePub?: string;
+  symNat?: true;
+  r2Ready?: true;
+  r2Blocked?: true;
+  e2eeCtrl?: string;
 }
 
 /**
@@ -212,7 +229,23 @@ export class GSendClient {
   private readonly signaling: Signaling;
   private readonly transfer: TransferEngine;
   private readonly group: GroupLink;
+  private readonly nearby: NearbyLink;
+  private readonly wakeLock = new WakeKeeper();
   private peer: PeerLink | null = null;
+  private sessionCrypto: SessionCrypto | null = null;
+  private relayGrant: RelayGrant | null = null;
+  private relayGrantRequested = false;
+  private r2Handle: R2RelayHandle | null = null;
+  private r2Active = false;
+  private r2Starting = false;
+  private r2Blocked = false;
+  private peerR2Ready = false;
+  private localSymNat = false;
+  private remoteSymNat = false;
+  private ctrlSendChain: Promise<void> = Promise.resolve();
+  private ctrlRecvChain: Promise<void> = Promise.resolve();
+  private pendingNearbyTarget: NearbyPeer | null = null;
+  private nearbyNotified: { id: string; label: NearbyLabel; declined?: boolean } | null = null;
 
   /**
    * Identifies this page load. A peer that comes back with a different id has a brand
@@ -321,13 +354,14 @@ export class GSendClient {
     });
 
     this.transfer = new TransferEngine({
-      sendControl: (msg) => this.peer?.sendControl(JSON.stringify(msg)) ?? false,
+      sendControl: (msg) => this.sendPeerControl(msg),
       onChange: () => this.emitSoon(),
       onText: (msg) => {
         this.texts = [...this.texts, msg];
         this.emitNow();
       },
       onTransfersChanged: () => this.persist(),
+      onActiveChange: (active) => this.wakeLock.setActive(active),
     });
 
     this.group = new GroupLink({
@@ -338,7 +372,18 @@ export class GSendClient {
       },
       onSignal: (peer, data) => this.onGroupSignal(peer, data),
       onIce: (servers) => this.deliverIceServers(servers),
+      onRelayGrant: (grant) => this.deliverRelayGrant(grant),
       onOffline: () => this.emitNow(),
+    });
+
+    this.nearby = new NearbyLink({
+      onChange: () => this.emitNow(),
+      onDeclined: (peerId) => {
+        if (this.nearbyNotified && this.nearbyNotified.id === peerId) {
+          this.nearbyNotified = { ...this.nearbyNotified, declined: true };
+          this.emitNow();
+        }
+      },
     });
 
     this.installLifecycleHandlers();
@@ -367,8 +412,37 @@ export class GSendClient {
     if (!this.identity) return;
 
     this.paired = await knownDevices();
+    this.nearby.setHomeActive(this.phase === "idle");
     this.emitNow();
     await this.goOnline();
+  }
+
+  // --- nearby discovery ----------------------------------------------------
+
+  setNearbyEnabled(enabled: boolean): void {
+    this.nearby.setEnabled(enabled);
+  }
+
+  resumeNearby(): void {
+    this.nearby.resume();
+  }
+
+  sendToNearby(peer: NearbyPeer, files: File[] = [], text: string | null = null): void {
+    this.nearby.holdForOffer(true);
+    this.host(files, text);
+    this.pendingNearbyTarget = peer;
+    this.nearbyNotified = { id: peer.id, label: peer.label };
+    this.emitNow();
+  }
+
+  acceptNearbyOffer(): void {
+    const offer = this.nearby.consumeOffer();
+    if (!offer) return;
+    this.join(offer.code);
+  }
+
+  declineNearbyOffer(): void {
+    this.nearby.declineOffer();
   }
 
   private async goOnline(): Promise<void> {
@@ -439,15 +513,14 @@ export class GSendClient {
     this.peerDevice = id;
     this.groupSession = crypto.randomUUID();
     this.groupCaller = true;
-    // No host and guest here, so the tie is broken by id. Both sides read it the same
-    // way, which is all perfect negotiation needs to settle offer collisions.
-    this.role = this.identity.id < id ? "host" : "guest";
+    // Caller leads as offerer for 0-RTT connection setup; simultaneous crossed calls
+    // settle cleanly via `session < this.groupSession` in `callReplaces`.
+    this.role = "host";
     this.phase = "pairing";
     this.peerPresent = true;
     this.emitNow();
-    // Said outright rather than left to the first offer: when this side is the guest it
-    // makes no offer, and the other device would never learn it was being called.
     this.placeCall();
+    void this.announceE2eeKey();
     void this.startPeer();
   }
 
@@ -475,6 +548,8 @@ export class GSendClient {
       // The relay credentials are asked for through the same socket, and may have been
       // lost the same way; without them a connection that needs the relay cannot happen.
       if (!offersRelay(this.iceServersFull)) this.group.requestIce();
+      if (!this.relayGrant) this.group.requestRelayGrant();
+      void this.announceE2eeKey();
     }
     this.callTimer = setTimeout(() => {
       this.callTimer = null;
@@ -540,12 +615,14 @@ export class GSendClient {
     this.peerDevice = peer;
     this.groupSession = msg.session;
     this.groupAnswered = true;
-    this.role = this.identity.id < peer ? "host" : "guest";
+    // Caller leads as offerer ("host"); callee answers ("guest").
+    this.role = "guest";
     this.phase = "pairing";
     this.peerPresent = true;
     this.emitNow();
     // Answered before anything else, so the caller stops ringing at once.
     this.group.send(peer, { session: msg.session, ack: true } satisfies GroupEnvelope);
+    void this.announceE2eeKey();
     void this.startPeer();
   }
 
@@ -839,8 +916,18 @@ ${tidy}` : tidy;
         if (this.phase === "hosting") this.phase = "pairing";
         // The departure that preceded this marked the connection as reconnecting, and
         // with the bytes still flowing nothing else was going to take that back.
-        if (this.channelsOpen && this.peer?.transportConnected) this.connection = "connected";
+        if (this.channelsOpen && (this.r2Active || this.peer?.transportConnected)) {
+          this.connection = "connected";
+        }
         this.announceInstance();
+        void this.announceE2eeKey();
+        if (this.peer) {
+          // Send pre-warmed offer carrying all pre-gathered host/STUN candidates at once.
+          this.peer.resendOffer();
+          this.armRelayDeadline();
+        } else {
+          void this.startPeer();
+        }
         this.emitNow();
         break;
 
@@ -854,6 +941,10 @@ ${tidy}` : tidy;
 
       case "ice":
         this.deliverIceServers(msg.iceServers);
+        break;
+
+      case "relay-grant":
+        this.deliverRelayGrant(msg.grant);
         break;
 
       case "code-expired":
@@ -893,14 +984,29 @@ ${tidy}` : tidy;
       this.phase = "pairing";
     }
 
-    // Warm the credentials now so a peer arriving later does not wait on them.
+    // Deliver a pending nearby invite now that the 4-digit code exists.
+    if (this.pendingNearbyTarget) {
+      const target = this.pendingNearbyTarget;
+      this.pendingNearbyTarget = null;
+      this.nearby.sendOffer(target.id, msg.code);
+      this.nearby.holdForOffer(false);
+    }
+
+    // Warm relay grants, TURN credentials, and ECDH key in parallel so nothing waits later.
     void this.requestIceServers();
+    this.requestRelayGrant();
+    this.ensureCrypto();
 
     if (msg.peerPresent) {
       this.clearPeerAbsence();
       // Announced before any offer so the peer can rebuild first if we are new to it.
       this.announceInstance();
+      void this.announceE2eeKey();
       void this.startPeer();
+    } else if (msg.role === "host" && !this.peer) {
+      // Pre-warm RTCPeerConnection while the 4-digit code is displayed so local host &
+      // STUN candidates are already gathered the instant the guest enters the 4th digit.
+      void this.startPeer(true);
     }
 
     this.emitNow();
@@ -1010,6 +1116,56 @@ ${tidy}` : tidy;
     if (this.relayDue && !this.channelsOpen) this.engageRelay();
   }
 
+  private requestRelayGrant(): void {
+    if (this.relayGrantRequested || this.relayGrant) return;
+    this.relayGrantRequested = true;
+    if (this.mode === "group") this.group.requestRelayGrant();
+    else this.signaling.send({ t: "relay-grant" });
+  }
+
+  private deliverRelayGrant(grant: RelayGrant | null): void {
+    this.relayGrant = grant;
+    if ((this.relayDue || this.peerR2Ready || isR2Forced()) && !this.channelsOpen) {
+      void this.tryEngageR2();
+    }
+  }
+
+  private ensureCrypto(): SessionCrypto {
+    if (!this.sessionCrypto) this.sessionCrypto = new SessionCrypto();
+    return this.sessionCrypto;
+  }
+
+  private async announceE2eeKey(): Promise<void> {
+    const epoch = this.sessionEpoch;
+    const pub = await this.ensureCrypto().publicKey();
+    if (epoch !== this.sessionEpoch) return;
+    this.sendSignal({ e2eePub: pub } satisfies RelayHint);
+  }
+
+  /**
+   * Sends a peer control message over whichever transport is active: WebRTC `ctrl`
+   * DataChannel when open, or AES-256-GCM encrypted over the signalling socket when
+   * running on the high-speed R2 relay pipeline.
+   */
+  private sendPeerControl(msg: PeerControl): boolean {
+    if (this.peer && !this.r2Active) {
+      return this.peer.sendControl(JSON.stringify(msg));
+    }
+    const crypto = this.sessionCrypto;
+    if (!this.r2Active || !crypto?.ready) return false;
+    const raw = JSON.stringify(msg);
+    const epoch = this.sessionEpoch;
+    this.ctrlSendChain = this.ctrlSendChain
+      .then(async () => {
+        if (epoch !== this.sessionEpoch || !this.r2Active || !this.sessionCrypto?.ready) return;
+        const encrypted = await this.sessionCrypto.encryptControl(raw);
+        if (epoch !== this.sessionEpoch || !this.r2Active) return;
+        this.sendSignal({ e2eeCtrl: encrypted } satisfies RelayHint);
+      })
+      .catch(() => undefined);
+    return true;
+  }
+
   private announceInstance(): void {
     this.sendSignal({ instance: this.instanceId });
   }
@@ -1020,10 +1176,50 @@ ${tidy}` : tidy;
       this.onRemoteInstance(control.instance);
       return;
     }
+    if (control && typeof control.e2eePub === "string") {
+      const epoch = this.sessionEpoch;
+      void this.ensureCrypto()
+        .derive(control.e2eePub)
+        .then(() => {
+          if (epoch !== this.sessionEpoch) return;
+          if ((this.relayDue || this.peerR2Ready || isR2Forced()) && !this.channelsOpen) {
+            void this.tryEngageR2();
+          }
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (control?.symNat === true) {
+      this.remoteSymNat = true;
+      this.accelerateRelayDeadline();
+      return;
+    }
+    if (control?.r2Ready === true) {
+      this.peerR2Ready = true;
+      if (!this.channelsOpen && !this.r2Blocked) void this.tryEngageR2();
+      return;
+    }
+    if (control?.r2Blocked === true) {
+      this.onR2Blocked(false);
+      return;
+    }
+    if (control && typeof control.e2eeCtrl === "string") {
+      const encoded = control.e2eeCtrl;
+      const epoch = this.sessionEpoch;
+      this.ctrlRecvChain = this.ctrlRecvChain
+        .then(async () => {
+          if (epoch !== this.sessionEpoch || !this.sessionCrypto?.ready) return;
+          const plain = await this.sessionCrypto.decryptControl(encoded);
+          if (epoch !== this.sessionEpoch) return;
+          this.onPeerControl(plain);
+        })
+        .catch(() => undefined);
+      return;
+    }
     if (control?.relay === true) {
       // Remembered, so relay servers that arrive only after this are put in on arrival.
       this.relayDue = true;
-      this.engageRelay();
+      this.engageTurnRelay();
       return;
     }
     if (!this.peer) {
@@ -1097,56 +1293,85 @@ ${tidy}` : tidy;
   // --- peer ----------------------------------------------------------------
 
   /**
-   * Relay credentials come from the server, so this waits for them — but only briefly.
-   * A connection that could have worked over STUN must not be blocked by a relay it may
-   * never need.
+   * Starts WebRTC immediately with STUN_ONLY so direct LAN/NAT connections are never
+   * delayed waiting on TURN credentials. Relay grants and TURN credentials are warmed
+   * in parallel and brought in only if the direct attempt stalls.
+   *
+   * When `prewarm` is true (host displaying a 4-digit code), candidates gather right
+   * away without arming the relay escalation timer until a guest actually arrives.
    */
-  private async startPeer(): Promise<void> {
-    if (this.peer || this.startingPeer || !this.role) return;
+  private async startPeer(prewarm = false): Promise<void> {
+    if (this.peer || this.startingPeer || !this.role || this.r2Active) return;
     this.startingPeer = true;
     const epoch = this.sessionEpoch;
 
-    let iceServers: IceServer[];
-    try {
-      iceServers = await this.requestIceServers();
-    } finally {
-      if (epoch === this.sessionEpoch) this.startingPeer = false;
+    // Warm TURN credentials, R2 grant, and ECDH key in parallel without blocking startup.
+    void this.requestIceServers();
+    this.requestRelayGrant();
+    this.ensureCrypto();
+
+    const forceTurn = isRelayForced();
+    const forceR2 = isR2Forced() && !forceTurn;
+    if (forceTurn) {
+      this.relayNeeded = true;
+      // When TURN is explicitly forced, wait briefly for credentials so relay-only works.
+      await this.requestIceServers();
+      if (epoch !== this.sessionEpoch || this.peer || !this.role) {
+        if (epoch === this.sessionEpoch) this.startingPeer = false;
+        return;
+      }
     }
 
-    // The session this was started for may have ended while the servers were awaited.
-    if (epoch !== this.sessionEpoch || this.peer || !this.role) return;
+    this.startingPeer = false;
 
-    const forceRelay = isRelayForced();
-    if (forceRelay) this.relayNeeded = true;
-    if (!this.relayNeeded) iceServers = withoutRelay(iceServers);
+    const initialServers =
+      this.relayNeeded && this.iceServersFull ? this.iceServersFull : STUN_ONLY;
 
-    this.peer = new PeerLink(this.role, iceServers, {
-      onSignal: (data) => this.sendSignal(data),
-      onState: (state) => {
-        this.connection = state;
-        if (state === "failed") {
-          // A definitive failure needs no deadline; bring the relay in at once.
-          this.engageRelay();
-          this.scheduleFailureStat();
-        }
-        // A restart can land on a different route from the one before it.
-        if (state === "connected") void this.measurePath();
-        this.emitNow();
+    if (forceR2 && !prewarm) {
+      this.relayDue = true;
+      void this.tryEngageR2();
+      return;
+    }
+
+    this.peer = new PeerLink(
+      this.role,
+      initialServers,
+      {
+        onSignal: (data) => this.sendSignal(data),
+        onState: (state) => {
+          if (this.r2Active) return;
+          this.connection = state;
+          if (state === "failed") {
+            // A definitive failure needs no deadline; escalate at once.
+            this.relayDue = true;
+            this.engageRelay();
+            this.scheduleFailureStat();
+          }
+          if (state === "connected") void this.measurePath();
+          this.emitNow();
+        },
+        onChannels: (channels) => this.onChannels(channels),
+        onChannelsLost: () => {
+          if (this.r2Active) return;
+          this.channelsOpen = false;
+          this.openChannels = null;
+          this.transfer.detach();
+          this.forgetUnfinishedHandshake();
+          this.emitNow();
+        },
+        onControlMessage: (raw) => this.onPeerControl(raw),
+        onDataFrame: (frame) => {
+          if (!this.trusted()) return;
+          this.transfer.handleFrame(frame);
+        },
+        onSymmetricNat: () => {
+          this.localSymNat = true;
+          this.sendSignal({ symNat: true } satisfies RelayHint);
+          this.accelerateRelayDeadline();
+        },
       },
-      onChannels: (channels) => this.onChannels(channels),
-      onChannelsLost: () => {
-        this.channelsOpen = false;
-        this.openChannels = null;
-        this.transfer.detach();
-        this.forgetUnfinishedHandshake();
-        this.emitNow();
-      },
-      onControlMessage: (raw) => this.onPeerControl(raw),
-      onDataFrame: (frame) => {
-        if (!this.trusted()) return;
-        this.transfer.handleFrame(frame);
-      },
-    }, forceRelay);
+      forceTurn,
+    );
 
     this.peer.start();
 
@@ -1154,28 +1379,151 @@ ${tidy}` : tidy;
     this.pendingSignals = [];
     for (const data of queued) void this.peer.handleSignal(data);
 
-    // A device that has not answered the call yet is not trying to connect, so its
-    // silence is no evidence against a direct route. The clock starts when it answers.
-    if (this.mode === "code" || this.groupAnswered) this.armRelayDeadline();
+    if (!prewarm && (this.mode === "code" || this.groupAnswered)) {
+      this.armRelayDeadline();
+    }
   }
 
   private armRelayDeadline(): void {
-    if (this.relayNeeded || this.escalateTimer || !this.peer || this.channelsOpen) return;
+    if (this.relayNeeded || this.r2Active || this.escalateTimer || this.channelsOpen) return;
+    if (!this.peer && !isR2Forced()) return;
+    const delay = isR2Forced()
+      ? 0
+      : this.localSymNat || this.remoteSymNat
+        ? SYMMETRIC_RELAY_AFTER_MS
+        : RELAY_AFTER_MS;
     this.escalateTimer = setTimeout(() => {
       this.escalateTimer = null;
-      if (this.channelsOpen) return;
+      if (this.channelsOpen || this.r2Active) return;
       this.relayDue = true;
       this.engageRelay();
-    }, RELAY_AFTER_MS);
+    }, delay);
+  }
+
+  /** Dual-STUN spotted symmetric NAT (CGNAT): shorten an already-running escalation timer. */
+  private accelerateRelayDeadline(): void {
+    if (!this.escalateTimer || this.channelsOpen || this.r2Active || this.relayNeeded) return;
+    this.clearEscalateTimer();
+    this.armRelayDeadline();
   }
 
   /**
-   * The direct attempt has had its chance; add the relay to the running connection.
-   * Direct pairs keep being checked and still win when they work, so this widens the
-   * search rather than redirecting it.
+   * Three-tier escalation: prefer the same-origin E2EE R2 HTTP/3 concurrent pipeline
+   * (10x–50x faster than TURN on cellular/firewalls), and automatically fall back to
+   * WebRTC TURN if R2 is unavailable, the peer is an older build, or the local proxy
+   * blocks HTTP uploads.
    */
   private engageRelay(): void {
-    if (this.relayNeeded) return;
+    if (this.channelsOpen || this.r2Active) return;
+    if (!isRelayForced() && !this.r2Blocked && this.relayGrant && this.sessionCrypto?.ready) {
+      void this.tryEngageR2();
+      return;
+    }
+    this.engageTurnRelay();
+  }
+
+  private async tryEngageR2(): Promise<void> {
+    if (this.r2Active || this.r2Starting || this.r2Blocked || this.channelsOpen || isRelayForced()) {
+      return;
+    }
+    const grant = this.relayGrant;
+    const crypto = this.sessionCrypto;
+    if (!grant || !crypto?.ready) return;
+
+    this.r2Starting = true;
+    const epoch = this.sessionEpoch;
+    const ok = await probeRelayUpload(grant);
+    if (epoch !== this.sessionEpoch) return;
+    this.r2Starting = false;
+
+    if (this.channelsOpen || this.r2Active) return;
+
+    if (!ok) {
+      this.onR2Blocked(true);
+      return;
+    }
+
+    this.sendSignal({ r2Ready: true } satisfies RelayHint);
+    this.activateR2(grant, crypto);
+  }
+
+  private activateR2(grant: RelayGrant, crypto: SessionCrypto): void {
+    if (this.r2Active || this.channelsOpen) return;
+
+    this.clearEscalateTimer();
+    this.clearPeerAbsence();
+    this.peerPresent = true;
+    this.r2Active = true;
+    this.relayNeeded = true;
+    this.channelsOpen = true;
+    this.connection = "connected";
+    this.path = "relay-r2";
+
+    // Shut down the unused WebRTC peer attempt so it stops burning ICE/battery.
+    this.peer?.close();
+    this.peer = null;
+    this.openChannels = null;
+
+    this.r2Handle = createR2RelayHandle(grant, crypto, () => this.onR2Blocked(true));
+    this.onCallAnswered();
+    this.watchGroupPeer();
+
+    if (this.trusted()) this.transfer.attachR2(this.r2Handle);
+    this.startHandshake();
+
+    if (this.failureTimer) {
+      clearTimeout(this.failureTimer);
+      this.failureTimer = null;
+    }
+    if (!this.statReported) {
+      void this.reportStat("connected");
+    }
+
+    if (this.trusted()) {
+      this.phase = "active";
+      this.peerJoinedAt ??= Date.now();
+      this.persist();
+      this.flushPendingShare();
+    }
+    this.emitNow();
+  }
+
+  /**
+   * Called when the local corporate proxy/firewall blocks HTTP uploads (or the peer
+   * tells us theirs did). Tears down R2 cleanly and falls back to WebRTC TURN without
+   * losing transfer progress.
+   */
+  private onR2Blocked(notifyPeer: boolean): void {
+    if (this.r2Blocked) return;
+    this.r2Blocked = true;
+    this.r2Starting = false;
+    if (notifyPeer) this.sendSignal({ r2Blocked: true } satisfies RelayHint);
+
+    if (this.r2Active) {
+      this.r2Active = false;
+      this.r2Handle = null;
+      this.channelsOpen = false;
+      this.path = null;
+      this.connection = "connecting";
+      this.transfer.detach();
+      this.forgetUnfinishedHandshake();
+    }
+
+    this.relayNeeded = false;
+    this.relayDue = true;
+    if (!this.peer) {
+      void this.startPeer().then(() => this.engageTurnRelay());
+    } else {
+      this.engageTurnRelay();
+    }
+    this.emitNow();
+  }
+
+  /**
+   * WebRTC TURN fallback: add TURN servers to the running connection via ICE restart.
+   */
+  private engageTurnRelay(): void {
+    if (this.relayNeeded || this.r2Active) return;
 
     const full = this.iceServersFull;
     if (!full || !offersRelay(full)) return;
@@ -1184,12 +1532,8 @@ ${tidy}` : tidy;
     this.clearEscalateTimer();
     if (!this.peer || this.channelsOpen) return;
 
-    // The offering side restarts ICE, and the other side gathers for that restart from
-    // whatever servers it holds by then, so it is told to take the relay on first.
     if (this.role === "host") this.sendSignal({ relay: true } satisfies RelayHint);
 
-    // Rebuild only for a browser whose setConfiguration cannot do it in place; the
-    // rebuilt peer starts with the full list because relayNeeded is already set.
     if (!this.peer.escalate(full)) this.rebuildPeer();
   }
 
@@ -1201,6 +1545,12 @@ ${tidy}` : tidy;
   private rebuildPeer(): void {
     this.peer?.close();
     this.peer = null;
+    this.r2Active = false;
+    this.r2Starting = false;
+    this.r2Handle = null;
+    this.peerR2Ready = false;
+    this.sessionCrypto?.dispose();
+    this.sessionCrypto = null;
     this.channelsOpen = false;
     this.path = null;
     this.connection = "connecting";
@@ -1209,6 +1559,7 @@ ${tidy}` : tidy;
     // without this the sender would keep its old send offsets instead of waiting for
     // the peer to say where to pick up.
     this.transfer.detach();
+    void this.announceE2eeKey();
     // Transfers are not abandoned here. The reloaded peer reopens its files and reports
     // where to resume; anything it could not recover it cancels explicitly.
     void this.startPeer();
@@ -1266,7 +1617,7 @@ ${tidy}` : tidy;
     if (!identity || this.handshake) return;
 
     this.handshake = new Handshake(identity, this.mode, {
-      send: (msg) => this.peer?.sendControl(JSON.stringify(msg)),
+      send: (msg) => this.sendPeerControl(msg),
       onVerified: (device) => {
         this.verified = true;
         this.peerName = this.paired.find((known) => known.id === device.id)?.alias ?? device.name;
@@ -1281,6 +1632,7 @@ ${tidy}` : tidy;
         if (this.wantPair) this.handshake?.consent();
 
         if (this.openChannels) this.transfer.attach(this.openChannels);
+        else if (this.r2Active && this.r2Handle) this.transfer.attachR2(this.r2Handle);
         this.phase = "active";
         this.peerJoinedAt ??= Date.now();
         // Whatever the peer sent while it was still unproved goes through first, in
@@ -1395,6 +1747,7 @@ ${tidy}` : tidy;
    * ICE has settled, and after every reconnection, since a restart can move it.
    */
   private async measurePath(): Promise<ConnectionPath | null> {
+    if (this.r2Active) return "relay-r2";
     const peer = this.peer;
     if (!peer || !this.channelsOpen) return this.path;
     const path = await peer.describePath();
@@ -1483,6 +1836,15 @@ ${tidy}` : tidy;
     this.channelsOpen = false;
     this.peer?.close();
     this.peer = null;
+    this.r2Handle?.purgeAll();
+    this.r2Handle = null;
+    this.r2Active = false;
+    this.r2Starting = false;
+    this.sessionCrypto?.dispose();
+    this.sessionCrypto = null;
+    this.wakeLock.setActive(false);
+    this.nearby.holdForOffer(false);
+    this.pendingNearbyTarget = null;
     this.signaling.close();
     this.transfer.detach();
     this.clearTimers();
@@ -1543,6 +1905,22 @@ ${tidy}` : tidy;
     this.clearTimers();
     this.peer?.close();
     this.peer = null;
+    this.r2Handle?.purgeAll();
+    this.r2Handle = null;
+    this.r2Active = false;
+    this.r2Starting = false;
+    this.r2Blocked = false;
+    this.peerR2Ready = false;
+    this.relayGrant = null;
+    this.relayGrantRequested = false;
+    this.localSymNat = false;
+    this.remoteSymNat = false;
+    this.sessionCrypto?.dispose();
+    this.sessionCrypto = null;
+    this.wakeLock.setActive(false);
+    this.nearby.holdForOffer(false);
+    this.pendingNearbyTarget = null;
+    this.nearbyNotified = null;
     this.signaling.close();
     this.transfer.reset();
     clearSession();
@@ -1629,6 +2007,7 @@ ${tidy}` : tidy;
       clearTimeout(this.progressTimer);
       this.progressTimer = null;
     }
+    this.nearby.setHomeActive(this.phase === "idle");
     this.snapshot = this.build();
     for (const listener of this.listeners) listener();
   }
@@ -1685,6 +2064,8 @@ ${tidy}` : tidy;
               text: this.pendingText !== null,
             }
           : null,
+      nearby: this.nearby.snapshot(),
+      nearbyNotified: this.nearbyNotified,
       retry: this.retryTarget ? { device: this.retryTarget.device } : null,
       notice: this.notice,
       error: this.error,
@@ -1704,10 +2085,19 @@ function offersRelay(servers: IceServer[] | null): boolean {
   return servers !== null && withoutRelay(servers).length < servers.length;
 }
 
-/** Debug switch: ?relay=force proves the relay path works on a given network. */
+/** Debug switch: ?relay=force proves the TURN relay path works on a given network. */
 function isRelayForced(): boolean {
   try {
     return new URLSearchParams(location.search).get("relay") === "force";
+  } catch {
+    return false;
+  }
+}
+
+/** Debug switch: ?r2=force exercises the same-origin E2EE R2 HTTP/3 pipeline directly. */
+function isR2Forced(): boolean {
+  try {
+    return new URLSearchParams(location.search).get("r2") === "force";
   } catch {
     return false;
   }

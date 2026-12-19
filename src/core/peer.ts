@@ -25,10 +25,12 @@ export const STUN_ONLY: IceServer[] = [
 ];
 
 /**
- * Conservative interop ceiling. Chrome advertises 256 KiB and Firefox far more,
- * but Safari has historically capped SCTP messages at 64 KiB.
+ * Negotiated interop ceiling. Chrome and Firefox comfortably carry 256 KiB SCTP
+ * messages (4x fewer frames/syscalls than 60 KiB), while Safari negotiates 64 KiB
+ * via `pc.sctp.maxMessageSize` and is clamped automatically in `resolvePayloadSize`.
  */
-const MAX_PAYLOAD_BYTES = 60 * 1024;
+const MAX_PAYLOAD_BYTES = 256 * 1024;
+const DEFAULT_PAYLOAD_BYTES = 60 * 1024;
 const MIN_PAYLOAD_BYTES = 16 * 1024;
 
 /**
@@ -61,6 +63,8 @@ export interface PeerHandlers {
   onChannelsLost(): void;
   onControlMessage(raw: string): void;
   onDataFrame(frame: ArrayBuffer): void;
+  /** Fired as soon as dual-STUN gathering observes different mapped ports for one local port. */
+  onSymmetricNat?(): void;
 }
 
 /**
@@ -83,6 +87,9 @@ export class PeerLink {
   private disposed = false;
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private restartAttempts = 0;
+  /** Maps local base port -> first seen external srflx port to detect symmetric NAT / CGNAT. */
+  private srflxByBasePort = new Map<string, string>();
+  private symmetricReported = false;
 
   /** The impolite side wins offer collisions; the host also drives ICE restarts. */
   private readonly polite: boolean;
@@ -109,6 +116,7 @@ export class PeerLink {
 
     pc.addEventListener("icecandidate", ({ candidate }) => {
       if (this.disposed || !candidate) return;
+      this.inspectCandidateForSymmetricNat(candidate.candidate);
       this.handlers.onSignal({ candidate: candidate.toJSON() });
     });
 
@@ -372,8 +380,35 @@ export class PeerLink {
     this.handlers.onChannelsLost();
   }
 
+  /**
+   * Dual-STUN symmetric NAT detector: when the same local UDP port gets two different
+   * external mapped ports from Cloudflare STUN and Google STUN, this device sits behind
+   * symmetric NAT / mobile CGNAT where direct hole punching almost never succeeds.
+   */
+  private inspectCandidateForSymmetricNat(sdpLine: string): void {
+    if (this.symmetricReported || !sdpLine.includes(" typ srflx ")) return;
+    // RFC 5245 candidate format:
+    // candidate:<foundation> <component> <protocol> <priority> <ip> <port> typ srflx raddr <raddr> rport <rport>
+    const match = sdpLine.match(
+      /^candidate:\S+\s+\d+\s+udp\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+srflx\s+raddr\s+(\S+)\s+rport\s+(\d+)/i,
+    );
+    if (!match) return;
+    const [, mappedIp, mappedPort, baseIp, basePort] = match;
+    const baseKey = `${baseIp}:${basePort}`;
+    const mapped = `${mappedIp}:${mappedPort}`;
+    const seen = this.srflxByBasePort.get(baseKey);
+    if (!seen) {
+      this.srflxByBasePort.set(baseKey, mapped);
+      return;
+    }
+    if (seen !== mapped) {
+      this.symmetricReported = true;
+      this.handlers.onSymmetricNat?.();
+    }
+  }
+
   private resolvePayloadSize(): number {
-    const negotiated = this.pc?.sctp?.maxMessageSize ?? MAX_PAYLOAD_BYTES;
+    const negotiated = this.pc?.sctp?.maxMessageSize ?? DEFAULT_PAYLOAD_BYTES;
     const usable = Math.min(negotiated - HEADER_BYTES, MAX_PAYLOAD_BYTES);
     return Math.max(MIN_PAYLOAD_BYTES, usable);
   }

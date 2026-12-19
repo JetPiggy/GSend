@@ -43,8 +43,9 @@ export const en = {
   "landing.codeLabel": "4-digit code",
   "landing.joinAgain": "Try again",
   "landing.qrHint": "Or scan the QR code on the other screen — no typing needed.",
+  "landing.receiveQr": "Receive from phone (QR)",
   "landing.sendTitle": "Or, send",
-  "landing.dropAnywhere": "Drop files anywhere on the page",
+  "landing.dropAnywhere": "Drop files or folders anywhere, or paste with Ctrl+V",
   "landing.dropRelease": "Let go to add them",
   "landing.chooseFiles": "Choose files",
   "landing.textPlaceholder": "Or type, or paste a link",
@@ -70,6 +71,8 @@ export const en = {
   "host.queuedFiles": "{count} file(s) · {size} — starts moving the moment a device joins.",
   "host.queuedText": "Text queued — it goes the moment a device joins.",
   "host.queuedNothing": "Nothing queued. This session will receive whatever the other device sends.",
+  "host.nearbyNotified": "Notified {name} — they should see code {code} on their screen.",
+  "host.nearbyDeclined": "{name} declined. They can still enter the code or scan the QR.",
 
   "pairing.waitingTitle": "Waiting for the other device",
   "pairing.waitingBody":
@@ -89,7 +92,7 @@ export const en = {
   "transfer.peerJoined": "A device joined and is receiving. Stop the session if that was not you.",
   "transfer.stop": "Stop",
   "transfer.dismiss": "Dismiss",
-  "transfer.empty": "Nothing has moved yet. Drop files anywhere on the page, or type a message.",
+  "transfer.empty": "Nothing has moved yet. Drop files or folders anywhere, paste with Ctrl+V, or type a message.",
   "transfer.dropRelease": "Let go to send them",
   "transfer.saveFolder": "Arriving files are written straight into {folder}.",
   "transfer.saveBrowser":
@@ -111,12 +114,15 @@ export const en = {
   "transfer.paired": "Paired device",
   "transfer.burned": "{code} · used up",
   "transfer.relayNote":
-    "No direct route was found between these two devices, so this connection runs through a relay server and is slower. Putting both on the same Wi-Fi usually allows a direct one — unless the network keeps its devices apart, as guest Wi-Fi often does.",
+    "No direct route was found between these two devices, so this connection runs through a TURN relay and may be slower. Putting both on the same Wi-Fi usually allows a direct one.",
+  "transfer.relayR2Note":
+    "Direct route was blocked by the network, so GSend switched to fast end-to-end encrypted relay (4× parallel streams). Encrypted chunks are deleted as soon as they arrive.",
 
   // The route the bytes actually take, as measured.
   "route.lan": "Direct · same network",
   "route.internet": "Direct",
-  "route.relay": "Through a relay",
+  "route.relayR2": "Fast encrypted relay · 4×",
+  "route.relay": "TURN relay",
   "route.unknown": "Connected",
 
   "remember.open":
@@ -130,7 +136,8 @@ export const en = {
 
   "status.connected": "Connected",
   "status.direct": "Connected · direct",
-  "status.relayed": "Connected · via relay",
+  "status.fastRelay": "Connected · fast relay",
+  "status.relayed": "Connected · via TURN",
   "status.peerAway": "The other device dropped off — waiting for it to come back",
   "status.reconnecting": "Reconnecting…",
   "status.lost": "Connection lost",
@@ -182,6 +189,20 @@ export const en = {
   "devices.displaced":
     "GSend is open in another tab or window on this device, and that one is what your other devices reach.",
   "devices.useThisTab": "Use this tab",
+
+  "nearby.title": "Nearby on this network",
+  "nearby.selfLabel": "You are {name}",
+  "nearby.turnOff": "Hide",
+  "nearby.turnOn": "Show",
+  "nearby.offNote": "Nearby discovery is off. Turn it on to see other GSend screens on the same network.",
+  "nearby.idleNote": "Paused after 10 minutes idle.",
+  "nearby.resume": "Show again",
+  "nearby.crowded": "Too many GSend screens on this network right now — use the 4-digit code instead.",
+  "nearby.empty": "Open GSend on another device on the same Wi-Fi to see it here.",
+  "nearby.promptTitle": "{name} wants to send to this device",
+  "nearby.promptCode": "Check their screen shows {code} ({seconds}s)",
+  "nearby.accept": "Accept",
+  "nearby.decline": "Decline",
 
   "error.badCode": "Enter the 4 digits shown on the other device.",
   "error.unknownDevice": "That device could not prove which device it is, so nothing was sent.",
@@ -259,8 +280,9 @@ export const zh: Record<MessageKey, string> = {
   "landing.codeLabel": "4 位數字碼",
   "landing.joinAgain": "再試一次",
   "landing.qrHint": "掃對方畫面上的 QR 也可以，不用打數字。",
+  "landing.receiveQr": "手機掃 QR 傳到此機",
   "landing.sendTitle": "或者，傳出",
-  "landing.dropAnywhere": "把檔案拖到頁面任何地方",
+  "landing.dropAnywhere": "拖檔案或資料夾到頁面，或按 Ctrl+V 貼上",
   "landing.dropRelease": "放手就加入",
   "landing.chooseFiles": "揀檔案",
   "landing.textPlaceholder": "或者打字、貼連結",
@@ -286,6 +308,8 @@ export const zh: Record<MessageKey, string> = {
   "host.queuedFiles": "{count} 個檔案 · {size}，有裝置加入就立即開始傳送。",
   "host.queuedText": "文字已排好，有裝置加入就送出。",
   "host.queuedNothing": "未揀任何東西。這次連線會接收對方傳來的東西。",
+  "host.nearbyNotified": "已通知「{name}」，對方畫面應該會看到數字碼 {code}。",
+  "host.nearbyDeclined": "「{name}」拒絕了邀請。對方仍然可以輸入數字碼或掃 QR 加入。",
 
   "pairing.waitingTitle": "正在等另一部裝置",
   "pairing.waitingBody": "另一部裝置斷線了。它有幾分鐘時間回來，否則這次連線會關閉。",
@@ -304,7 +328,7 @@ export const zh: Record<MessageKey, string> = {
   "transfer.peerJoined": "有一部裝置已加入並開始接收。如果不是你，請立即中止這次連線。",
   "transfer.stop": "中止",
   "transfer.dismiss": "知道了",
-  "transfer.empty": "還未有東西傳過。把檔案拖到頁面任何地方，或者打字傳過去。",
+  "transfer.empty": "還未有東西傳過。拖檔案或資料夾到頁面、按 Ctrl+V 貼上截圖，或者打字傳過去。",
   "transfer.dropRelease": "放手就傳送",
   "transfer.saveFolder": "收到的檔案會直接寫入「{folder}」。",
   "transfer.saveBrowser": "收到的檔案先存在這個瀏覽器裏，重新載入也不會不見，直到你按「儲存」。",
@@ -325,11 +349,14 @@ export const zh: Record<MessageKey, string> = {
   "transfer.paired": "已配對裝置",
   "transfer.burned": "{code}（已作廢）",
   "transfer.relayNote":
-    "這兩部裝置之間找不到直接路線，所以這次經中繼伺服器傳送，會慢一些。讓兩部裝置連上同一個 Wi-Fi 通常就可以直連，除非那個網絡刻意把裝置隔開，訪客 Wi-Fi 經常這樣。",
+    "這兩部裝置之間找不到直接路線，目前改經 TURN 中繼傳送，速度會較慢。連上同一個 Wi-Fi 通常就能直連。",
+  "transfer.relayR2Note":
+    "網絡擋住了直接連線，已自動切換為端對端加密極速中轉（4× 並發），加密分塊收到後即刻刪除。",
 
   "route.lan": "直連 · 同一網絡",
   "route.internet": "直連",
-  "route.relay": "經中繼伺服器",
+  "route.relayR2": "極速加密中轉 · 4×",
+  "route.relay": "經 TURN 中繼",
   "route.unknown": "已連線",
 
   "remember.open": "要記住「{name}」嗎？雙方都同意之後，兩部裝置會出現在對方的清單，下次互傳不用數字碼。",
@@ -341,7 +368,8 @@ export const zh: Record<MessageKey, string> = {
 
   "status.connected": "已連線",
   "status.direct": "已連線 · 直連",
-  "status.relayed": "已連線 · 經中繼",
+  "status.fastRelay": "已連線 · 極速中轉",
+  "status.relayed": "已連線 · 經 TURN",
   "status.peerAway": "另一部裝置斷線了，正在等它回來",
   "status.reconnecting": "重新連線中…",
   "status.lost": "連線中斷",
@@ -389,6 +417,20 @@ export const zh: Record<MessageKey, string> = {
   "devices.changeFolder": "更改",
   "devices.displaced": "這部裝置的另一個分頁或視窗也開着 GSend，其他裝置現在連到的是那一個。",
   "devices.useThisTab": "改用這個分頁",
+
+  "nearby.title": "附近裝置（同一網絡）",
+  "nearby.selfLabel": "這部顯示為 {name}",
+  "nearby.turnOff": "隱藏",
+  "nearby.turnOn": "顯示",
+  "nearby.offNote": "已隱藏附近裝置。打開後就能看到同一網絡上開着 GSend 的裝置。",
+  "nearby.idleNote": "閒置超過 10 分鐘已暫停顯示。",
+  "nearby.resume": "重新顯示",
+  "nearby.crowded": "這個網絡上同時有太多裝置開着 GSend，請改用 4 位數字碼。",
+  "nearby.empty": "在同一 Wi-Fi 的另一部裝置打開 GSend 首頁就會出現在這裏。",
+  "nearby.promptTitle": "{name} 想傳東西到這部裝置",
+  "nearby.promptCode": "請確認對方畫面的數字碼是 {code}（{seconds} 秒）",
+  "nearby.accept": "接受",
+  "nearby.decline": "拒絕",
 
   "error.badCode": "請輸入另一部裝置上顯示的 4 位數字。",
   "error.unknownDevice": "對方無法證明自己是哪一部裝置，所以沒有傳送任何東西。",

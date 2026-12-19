@@ -149,11 +149,13 @@ export default function App() {
 function StatusChip({ state, i18n }: { state: Snapshot; i18n: Translator }) {
   const online = state.connection === "connected" && state.channelsOpen;
   const label = online
-    ? state.path === "relay"
-      ? i18n.t("status.relayed")
-      : state.path === "lan" || state.path === "internet"
-        ? i18n.t("status.direct")
-        : i18n.t("status.connected")
+    ? state.path === "relay-r2"
+      ? i18n.t("status.fastRelay")
+      : state.path === "relay"
+        ? i18n.t("status.relayed")
+        : state.path === "lan" || state.path === "internet"
+          ? i18n.t("status.direct")
+          : i18n.t("status.connected")
     : state.peerAbsentSince !== null && !state.channelsOpen
       ? i18n.t("status.peerAway")
       : state.connection === "reconnecting"

@@ -4,7 +4,7 @@ import type { GSendClient, Snapshot } from "../core/client";
 import { directPickerSupported, formatBytes, maxFileBytes } from "../core/sink";
 import type { TransferView } from "../core/transfer";
 import { useI18n, type MessageKey, type Translator } from "../i18n";
-import { DropOverlay, useWindowDrop } from "./drop";
+import { DropOverlay, useWindowDrop, useWindowPaste } from "./drop";
 import TextBox from "./TextBox";
 
 interface Props {
@@ -35,6 +35,7 @@ export default function TransferPanel({ client, state }: Props) {
   };
 
   const dragging = useWindowDrop(send);
+  useWindowPaste(send);
 
   const submitText = () => {
     if (!draft.trim()) return;
@@ -171,7 +172,8 @@ export default function TransferPanel({ client, state }: Props) {
         )}
 
         <SessionFacts state={state} i18n={i18n} />
-        {/* A slow transfer through the relay looks like the app being slow; say why. */}
+        {/* Explain whichever relay route is active: fast E2EE R2 vs slower TURN fallback. */}
+        {state.path === "relay-r2" && <p className="aside-note">{t("transfer.relayR2Note")}</p>}
         {state.path === "relay" && <p className="aside-note">{t("transfer.relayNote")}</p>}
         <p className="aside-note">
           {state.savingTo ? t("transfer.saveFolder", { folder: state.savingTo }) : t("transfer.saveBrowser")}
@@ -185,6 +187,7 @@ export default function TransferPanel({ client, state }: Props) {
 const ROUTE: Record<ConnectionPath, MessageKey> = {
   lan: "route.lan",
   internet: "route.internet",
+  "relay-r2": "route.relayR2",
   relay: "route.relay",
   unknown: "route.unknown",
 };
@@ -344,22 +347,28 @@ export function TransferRow({
 
   return (
     <li className={stopped ? "transfer transfer--dim" : "transfer"}>
-      <span
-        className={active && transfer.direction === "send" ? "transfer__arrow transfer__arrow--live" : "transfer__arrow"}
-        aria-hidden="true"
-      >
-        {/* Drawn rather than typed: system fonts on Windows colour the arrow glyphs. */}
-        <svg viewBox="0 0 16 22" style={transfer.direction === "send" ? undefined : { transform: "rotate(180deg)" }}>
-          <path
-            d="M8 20 C7.6 14 8.3 8 8 2 M2.5 7.5 C4.5 5.8 6.5 4 8 1.8 C9.5 4 11.5 5.8 13.5 7.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </span>
+      {transfer.previewUrl ? (
+        <span className="transfer__thumb">
+          <img src={transfer.previewUrl} alt="" loading="lazy" />
+        </span>
+      ) : (
+        <span
+          className={active && transfer.direction === "send" ? "transfer__arrow transfer__arrow--live" : "transfer__arrow"}
+          aria-hidden="true"
+        >
+          {/* Drawn rather than typed: system fonts on Windows colour the arrow glyphs. */}
+          <svg viewBox="0 0 16 22" style={transfer.direction === "send" ? undefined : { transform: "rotate(180deg)" }}>
+            <path
+              d="M8 20 C7.6 14 8.3 8 8 2 M2.5 7.5 C4.5 5.8 6.5 4 8 1.8 C9.5 4 11.5 5.8 13.5 7.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      )}
       <span className="transfer__name" title={transfer.name}>
         {transfer.name}
       </span>

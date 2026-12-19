@@ -4,8 +4,9 @@ import { formatBytes } from "../core/sink";
 import { useI18n } from "../i18n";
 import CodeBoxes, { useCodeEditing } from "./CodeBoxes";
 import { DeviceChips, DeviceManager } from "./DeviceList";
-import { DropOverlay, useWindowDrop } from "./drop";
+import { DropOverlay, useWindowDrop, useWindowPaste } from "./drop";
 import { HandNote, Stamps } from "./hand";
+import { NearbyChips, NearbyPrompt } from "./NearbySection";
 import TextBox from "./TextBox";
 
 interface Props {
@@ -47,6 +48,7 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
   };
 
   const dragging = useWindowDrop(add);
+  useWindowPaste(add);
 
   const start = () => client.host(files, draft);
 
@@ -94,8 +96,9 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
         <HandNote />
       </div>
 
-      {(state.notice || state.groupDisplaced) && (
+      {(state.notice || state.groupDisplaced || state.nearby.offer) && (
         <div className="home__alerts">
+          <NearbyPrompt client={client} state={state} />
           {state.notice && (
             <p className="alert alert--soft" onClick={() => client.dismissNotice()}>
               {tm(state.notice)}
@@ -164,7 +167,12 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
             )}
           </p>
         ) : (
-          <p id="code-help">{t("landing.qrHint")}</p>
+          <p id="code-help">
+            {t("landing.qrHint")}{" "}
+            <button type="button" className="btn btn--text" onClick={() => client.host([], null)}>
+              {t("landing.receiveQr")}
+            </button>
+          </p>
         )}
         <Stamps />
       </div>
@@ -211,6 +219,8 @@ export default function Landing({ client, state, code, onCode, limitLine }: Prop
           managing={managing}
           onManage={() => setManaging((open) => !open)}
         />
+
+        <NearbyChips client={client} state={state} files={files} text={draft} />
       </section>
 
       {managing && <DeviceManager client={client} state={state} />}

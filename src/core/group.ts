@@ -12,6 +12,7 @@ import type {
   GroupClientMessage,
   GroupServerMessage,
   IceServer,
+  RelayGrant,
 } from "../../shared/protocol";
 import { rendezvousName, windowEndsAt } from "./devices";
 import { Heartbeat } from "./heartbeat";
@@ -21,6 +22,7 @@ export interface GroupHandlers {
   onPresence(peers: string[]): void;
   onSignal(peer: string, data: unknown): void;
   onIce(servers: IceServer[]): void;
+  onRelayGrant(grant: RelayGrant | null): void;
   /**
    * Raised when the socket cannot be kept up, or another tab has taken this device's
    * place, so the interface can stop claiming to be online.
@@ -115,6 +117,10 @@ export class GroupLink {
 
   requestIce(): void {
     this.sendRaw({ t: "ice" });
+  }
+
+  requestRelayGrant(): void {
+    this.sendRaw({ t: "relay-grant" });
   }
 
   sendStat(outcome: ConnectionOutcome, path: ConnectionPath): void {
@@ -217,6 +223,9 @@ export class GroupLink {
         break;
       case "ice":
         this.handlers.onIce(msg.iceServers);
+        break;
+      case "relay-grant":
+        this.handlers.onRelayGrant(msg.grant);
         break;
       case "error":
         // Nothing here is recoverable by retrying immediately; back off like a drop.
