@@ -168,16 +168,18 @@
       </header>
 
       <h1>Privacy</h1>
-      <p class="updated">Last updated 15 October 2026</p>
+      <p class="updated">Last updated 19 December 2026</p>
 
       <div class="card">
         <h2>The short version</h2>
         <p>
-          Your files and messages go straight from one device to the other. They are not
-          uploaded and not stored, and the server's only job is to introduce the two devices
-          to each other — it is deliberately built so that it could not read your files even
-          if it wanted to. When your two networks will not let the devices talk directly, an
-          encrypted relay passes the data along without being able to read it either.
+          Your files and messages go straight from one device to the other whenever your networks
+          allow it. When a direct route is blocked — mobile networks often block one — GSend
+          automatically switches to an end-to-end encrypted relay (short-lived encrypted chunks
+          passing through Cloudflare R2 on <code>gsend.cc</code>, or Cloudflare TURN as a
+          fallback). Keys stay in the two browsers, so neither this server nor Cloudflare can
+          read your files, filenames or messages, and encrypted relay chunks are deleted as soon
+          as they arrive.
         </p>
         <p>
           There are no accounts, no cookies and no third-party trackers. To know how many
@@ -205,9 +207,21 @@
           as a lasting label for you, and nothing about it is stored between sessions.
         </li>
         <li>
+          <strong>Your network, for the nearby list.</strong> While GSend's home screen is open
+          and in front (and active within the last 10 minutes), the server groups it with other
+          GSend home screens that reach it from the same public address (the same IPv4 address, or
+          the same IPv6 /64) and shows each of them a random animal name for this device. Nothing
+          else is shown: not your device's name, and not what you are about to send. The grouping
+          is worked out from a keyed hash of your IP address when the page connects, held in
+          memory only while the page is open, and never written down. People who share your public
+          address (on an office, school or café network) can see that a GSend screen is open
+          nearby, but cannot connect unless the person at that screen accepts after checking the
+          4-digit code. "Hide" turns this off.
+        </li>
+        <li>
           <strong>Your IP address</strong>, used to count join attempts for one minute so that
-          nobody can guess their way into someone else's code. It is not written down and the
-          counter is discarded automatically.
+          nobody can guess their way into someone else's code, and to group foreground home
+          screens for the nearby list. It is never written down.
         </li>
         <li>
           <strong>One anonymous number per session</strong>: whether a direct connection worked,
@@ -230,9 +244,14 @@
       </ul>
       <p>
         These travel over an end-to-end encrypted connection between the two browsers. When a
-        direct route cannot be opened — mobile carriers often block one — the encrypted stream
-        is carried by Cloudflare's TURN relay instead. The relay forwards ciphertext; the keys
-        stay in the two browsers, so it cannot read what passes through it.
+        direct route cannot be opened — mobile carriers often block one — GSend encrypts every
+        chunk and control message in your browser (AES-256-GCM with keys negotiated directly
+        between the two browsers) and passes the ciphertext chunks through a temporary
+        <strong>Cloudflare R2</strong> relay on <code>gsend.cc</code> for full-speed transfer,
+        deleting each chunk immediately once received (and clearing any abandoned chunks within
+        a day). Where HTTP uploads are blocked by a network proxy, GSend falls back to
+        <strong>Cloudflare's TURN</strong> relay instead. In every case, only ciphertext leaves
+        your device — neither the server nor Cloudflare can read what passes through it.
       </p>
 
       <h2>What stays on your device</h2>
@@ -263,6 +282,10 @@
           else on your disk. If you did not, they are held in private browser storage until
           you save them; unclaimed files there are cleaned up after a day, and clearing your
           browser's site data removes them immediately.
+        </li>
+        <li>
+          <strong>Your nearby visibility preference</strong> (whether to show this device in the
+          same-network nearby list), stored locally in your browser.
         </li>
       </ul>
 
@@ -309,14 +332,15 @@
       <hr />
 
       <h1>隱私說明</h1>
-      <p class="updated">最後更新:2026 年 10 月 15 日</p>
+      <p class="updated">最後更新:2026 年 12 月 19 日</p>
 
       <div class="card">
         <h2>簡短版本</h2>
         <p>
-          你的檔案和訊息是從一台裝置直接傳到另一台,不會上傳、不被儲存。
-          伺服器唯一的工作是讓兩台裝置認識彼此,而且它的設計讓它就算想看也讀不到你的檔案。
-          當雙方的網路不允許裝置直接連通時,會由加密中繼轉送,中繼同樣讀不到內容。
+          只要雙方網絡允許，你的檔案和訊息會從一部裝置直接傳到另一部。
+          當直接路線被網絡擋住時（例如行動網絡），GSend 會自動切換為端對端加密高速中轉
+          （加密後的短暫分塊經由 <code>gsend.cc</code> 上的 Cloudflare R2 轉送，或在 HTTP 上傳受限時退回 Cloudflare TURN）。
+          金鑰始終只留在兩個瀏覽器之間，伺服器與 Cloudflare 都讀不到檔案內容、檔名或訊息，且加密分塊收到後立即刪除。
         </p>
         <p>
           沒有帳號、沒有 cookie、沒有第三方追蹤。
@@ -337,8 +361,14 @@
           該名稱每隔幾小時就會重新計算,無法當成長期識別你的標籤,而且不會跨連線保存。
         </li>
         <li>
-          <strong>你的 IP 位址</strong>,用來在一分鐘內計算加入次數,防止有人靠猜測闖入別人的數字碼。
-          它不會被寫下來,計數器會自動丟棄。
+          <strong>你所在的網絡（用於「附近裝置」清單）。</strong>當 GSend 首頁開着而且在前景
+          （且最近 10 分鐘內有互動）時，伺服器會把它和從同一個公開位址連進來的其他 GSend 首頁放在一起
+          （同一個 IPv4 位址，或同一個 IPv6 /64），並顯示隨機動物名稱，絕不顯示裝置名稱或檔案資訊。
+          這個分組以雜湊計算、只在頁面開着時存在記憶體裏，從不寫下來；按「隱藏」即可隨時關閉。
+        </li>
+        <li>
+          <strong>你的 IP 位址</strong>，用來在一分鐘內計算加入次數以防猜碼，以及在首頁開着時決定哪些畫面算附近。
+          它不會被寫下來。
         </li>
         <li>
           <strong>每次連線一個匿名數字</strong>:直連是否成功、是走區域網路還是穿透防火牆。
@@ -355,9 +385,11 @@
         <li>你透過訊息框傳送的文字。</li>
       </ul>
       <p>
-        這些都走兩個瀏覽器之間的端對端加密連線。當直連無法建立時(行動網路經常擋掉直連),
-        加密後的資料流會改由 Cloudflare 的 TURN 中繼伺服器轉送。中繼只經手密文,
-        金鑰始終在兩個瀏覽器手上,它無法讀取經過它的內容。
+        這些都走兩個瀏覽器之間的端對端加密連線。當直連無法建立時（行動網絡經常擋掉直連），
+        瀏覽器會先以雙方協商的 AES-256-GCM 金鑰把每個分塊與控制訊息加密，再透過 <code>gsend.cc</code>
+        上的 <strong>Cloudflare R2</strong> 暫存管線並發高速轉送，接收完成即刻刪除（中斷遺留的分塊最長一天內自動清除）。
+        若所在網絡的代理伺服器阻擋 HTTP 上傳，則自動退回 <strong>Cloudflare 的 TURN</strong> 中繼。
+        無論哪一條路線，離開瀏覽器的始終只有密文，伺服器與 Cloudflare 永遠讀不到內容。
       </p>
 
       <h2>留在你裝置上的東西</h2>
@@ -381,6 +413,9 @@
           <strong>收到的檔案</strong>。如果你在加入時選了資料夾,檔案會邊收邊直接寫進那個資料夾,
           本頁面碰不到你磁碟上的其他任何地方。如果沒有選,檔案會先放在瀏覽器的私有儲存空間,
           在你儲存之前一直保留;未取用的檔案會在一天後清理,清除瀏覽器網站資料則會立即移除。
+        </li>
+        <li>
+          <strong>「附近裝置」顯示開關</strong>，記在本機瀏覽器裏。
         </li>
       </ul>
 

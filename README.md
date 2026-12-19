@@ -126,10 +126,18 @@ origin, so there is nothing else to host. Durable Objects run on Cloudflare's fr
 | `worker/index.ts` | Routes `/api/ws`, allocates codes, rate limits joins |
 | `worker/session-room.ts` | One Durable Object per code: pairing, relaying SDP/ICE, expiry |
 | `worker/join-guard.ts` | Per-IP token bucket against code brute-forcing |
-| `worker/turn.ts` | Mints short-lived relay credentials, STUN-only without a key |
+| `worker/turn.ts` | Mints short-lived TURN relay credentials, STUN-only without a key |
+| `worker/relay.ts` | Same-origin E2EE R2 HTTP/3 chunk relay (4 MiB concurrent chunks, delete on read) |
+| `worker/nearby-room.ts` | In-memory same-network nearby discovery room (IPv4 /32 or IPv6 /64, zero storage) |
 | `shared/protocol.ts` | Message types shared by the browser and the Worker |
-| `src/core/peer.ts` | RTCPeerConnection, perfect negotiation, data channels |
-| `src/core/transfer.ts` | Chunked file transfer, backpressure, acks, resume |
+| `src/core/peer.ts` | RTCPeerConnection, perfect negotiation, dual-STUN symmetric NAT detection, data channels |
+| `src/core/e2ee.ts` | Per-session ECDH P-256 -> HKDF -> AES-256-GCM crypto manager |
+| `src/core/crypto-worker.ts` | Dedicated Web Worker for off-main-thread chunk encryption/decryption |
+| `src/core/relay-transport.ts` | Concurrent HTTP/3 E2EE R2 chunk pipeline + corporate proxy upload probe |
+| `src/core/transfer.ts` | Chunked file transfer (WebRTC + R2), backpressure, small-file priority, acks, resume |
+| `src/core/wakelock.ts` | Screen Wake Lock keeper to stop phones locking mid-transfer |
+| `src/core/nearby.ts` | Client for same-network foreground nearby discovery |
+| `src/core/zip.ts` | Zero-dependency STORE-mode ZIP packer for dropped folders |
 | `src/core/client.ts` | Session state machine the UI subscribes to |
 | `src/core/sink.ts` | Where received bytes land: the person's own folder, OPFS, or memory |
 | `src/core/identity.ts` | This device's keypair and the id derived from it |
@@ -315,26 +323,27 @@ already queued — the same path the landing screen now takes, since a share is 
 statement of intent and should not land on an empty screen. Chromium only: Safari has no
 share target.
 
-**A relay for the connections STUN cannot make.** Mobile carriers put customers behind
-carrier-grade NAT, where hole punching simply cannot work, so phone-to-desktop across
-networks used to fail outright. Cloudflare Realtime TURN now covers those cases. The first
-attempt runs without the relay at all; if nothing has connected within a few seconds —
-or ICE fails outright — the relay is added to the same connection and ICE restarted.
-Direct pairs keep being checked and still win when they exist, so a session that can go
-direct never spends relay traffic, and one that cannot connects a few seconds later
-over TURN, including TURN over TLS on port 443 for networks that block UDP entirely.
-Credentials are minted per session by the Worker and never reach the browser as a key.
-With no relay configured the app falls back to STUN alone and behaves exactly as before.
+**Fast three-tier relay & sub-second pairing.** Mobile carriers put customers behind
+carrier-grade NAT, where STUN hole punching cannot work and WebRTC TURN (especially
+SCTP-over-TCP/TLS) often crawls at a few hundred KB/s. GSend now pre-warms ICE candidates
+while the 4-digit code is displayed, detects symmetric NAT in ~300 ms using both STUN
+servers, and escalates after ~0.8–2 s (instead of 6 s) into a **same-origin E2EE
+Cloudflare R2 HTTP/3 concurrent pipeline** (`4 MiB` AES-256-GCM chunks encrypted in a
+dedicated Web Worker, 4 parallel streams in both directions, deleted immediately after
+delivery). Direct P2P (`lan` / `internet`) still wins whenever possible at zero server
+cost; if a corporate proxy blocks HTTP uploads to `gsend.cc`, the client probes and falls
+back automatically to **Cloudflare Realtime TURN**.
 
-The few seconds are counted from when the other device is actually there to connect to:
-the moment a guest joins, or a called device answers. A host waiting for its code to be
-entered used to build a connection into the void whenever its window regained focus, run
-out the clock on it, and greet the guest with a session already committed to the relay.
-When the relay does go in, the offering side tells the other first, so both ends gather
-relay candidates for the restart rather than one. The header shows the route the bytes
-actually take — `lan`, `direct` or `relay`, read from the transport rather than inferred
-from whether relay servers were offered — and a relayed session says why it is slower
-and what usually fixes it.
+**Nearby discovery on the same network.** While GSend's home screen is open in the
+foreground (active within 10 minutes), devices sharing the same public IPv4 `/32` or IPv6
+`/64` appear as random animal names in an in-memory room (zero storage). Clicking one
+starts a regular 4-digit code session and sends that code to the chosen peer, which only
+joins after confirming the matching digits.
+
+**Quality-of-life upgrades.** Global `Ctrl+V` / `Cmd+V` image and file pasting, recursive
+folder drag-and-drop (packed on the fly as uncompressed STORE-mode ZIP), inline image
+thumbnails, a one-click "Receive from phone (QR)" shortcut, and Screen Wake Lock to keep
+phones awake during large transfers.
 
 **A privacy page** at [/privacy](https://gsend.cc/privacy) sets out exactly what the
 server handles, what it never receives, what stays on your device, and who else is
