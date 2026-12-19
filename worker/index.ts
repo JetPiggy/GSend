@@ -9,9 +9,11 @@ import {
 
 export { SessionRoom } from "./session-room";
 export { DeviceGroup } from "./device-group";
+export { NearbyRoom } from "./nearby-room";
 export { JoinGuard } from "./join-guard";
 export { Metrics } from "./metrics";
 
+import { handleRelayRequest, isLocalRequest } from "./relay";
 import { checkRelay } from "./turn";
 
 /** How many random codes to try before giving up on finding a free one. */
@@ -33,9 +35,14 @@ export default {
     if (url.pathname === "/api/relay") {
       // A status endpoint that can be cached reports the past, which is worse than
       // reporting nothing: it hid a working relay behind a stale failure.
-      return Response.json(await checkRelay(env), {
-        headers: { "Cache-Control": "no-store" },
-      });
+      return Response.json(
+        { ...(await checkRelay(env)), r2Configured: Boolean(env.RELAY_BUCKET) },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    if (url.pathname.startsWith("/api/relay/")) {
+      return handleRelayRequest(request, env, url);
     }
 
     // Public on purpose: these are anonymous counts with nothing to protect, and
@@ -64,19 +71,22 @@ async function openSocket(request: Request, env: Env, url: URL): Promise<Respons
       return openResume(request, env, url);
     case "rendezvous":
       return openRendezvous(request, env, url);
+    case "nearby":
+      return openNearby(request, env);
     default:
       return rejectSocket("bad_request");
   }
 }
 
 async function openHost(request: Request, env: Env): Promise<Response> {
+  const dev = isLocalRequest(request) ? "&dev=1" : "";
   // The code is the Durable Object's name, so claiming one means asking that
   // object whether it is free. Collisions just cost another round trip.
   for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
     const code = randomCode();
     const room = env.SESSION.get(env.SESSION.idFromName(code));
     const response = await room.fetch(
-      new Request(`https://session/host?code=${code}`, request),
+      new Request(`https://session/host?code=${code}${dev}`, request),
     );
     if (response.status === 101) return response;
   }
@@ -120,8 +130,74 @@ async function openRendezvous(request: Request, env: Env, url: URL): Promise<Res
   const device = url.searchParams.get("device") ?? "";
   if (!isRendezvousName(room) || !isDeviceId(device)) return rejectSocket("bad_request");
 
+  const dev = isLocalRequest(request) ? "&dev=1" : "";
   const group = env.DEVICE_GROUP.get(env.DEVICE_GROUP.idFromName(room));
-  return group.fetch(new Request(`https://group/join?device=${device}`, request));
+  return group.fetch(new Request(`https://group/join?device=${device}${dev}`, request));
+}
+
+/**
+ * Same-network nearby discovery room (docs/nearby-discovery.md).
+ * Groups by Cloudflare-supplied IPv4 /32 or IPv6 /64, HMAC-hashed so raw IPs never
+ * enter Durable Object names or logs. Never trusts client-supplied addresses.
+ */
+async function openNearby(request: Request, env: Env): Promise<Response> {
+  const roomKey = await nearbyRoomKey(request, env);
+  if (!roomKey) return rejectSocket("bad_request");
+  const room = env.NEARBY.get(env.NEARBY.idFromName(roomKey));
+  return room.fetch(new Request("https://nearby/join", request));
+}
+
+async function nearbyRoomKey(request: Request, env: Env): Promise<string | null> {
+  const isDev = isLocalRequest(request);
+  const rawIp =
+    request.headers.get("CF-Connecting-IPv6")?.trim() ||
+    request.headers.get("CF-Connecting-IP")?.trim() ||
+    (isDev ? "127.0.0.1" : "");
+  if (!rawIp) return null;
+
+  const normalized = normalizeNetworkIp(rawIp);
+  if (!normalized) return null;
+
+  const secret =
+    env.NEARBY_KEY?.trim() ||
+    env.RELAY_SECRET?.trim() ||
+    env.TURN_KEY_API_TOKEN?.trim() ||
+    (isDev ? "gsend-dev-local-nearby-key" : "");
+  if (!secret) return null;
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const digest = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`gsend-nearby-v1:${normalized}`),
+  );
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** IPv4 -> `4:a.b.c.d`, IPv4-mapped IPv6 -> `4:a.b.c.d`, IPv6 -> `6:h0:h1:h2:h3` (/64 prefix). */
+function normalizeNetworkIp(raw: string): string | null {
+  const ip = raw.toLowerCase().trim();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return `4:${ip}`;
+  const mapped = ip.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (mapped) return `4:${mapped[1]}`;
+
+  if (!ip.includes(":")) return null;
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - (left.length + right.length);
+  if (missing < 0) return null;
+  const full = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (full.length !== 8) return null;
+  const prefix = full.slice(0, 4).map((h) => h.padStart(4, "0")).join(":");
+  return `6:${prefix}`;
 }
 
 /**

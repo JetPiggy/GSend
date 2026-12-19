@@ -13,8 +13,10 @@ import {
   type Role,
   type ServerErrorCode,
   type IceServer,
+  type RelayGrant,
   type ServerMessage,
 } from "../shared/protocol";
+import { mintRelayGrant, purgeRelayPrefix, randomPrefix } from "./relay";
 import { STUN_ONLY, credentialsLifetimeMs, mintIceServers } from "./turn";
 
 interface Meta {
@@ -29,6 +31,9 @@ interface Meta {
   statReported?: boolean;
   /** Both peers share one set of relay credentials, minted once per session. */
   ice?: { servers: IceServer[]; expiresAt: number };
+  /** Opaque R2 prefix for encrypted relay chunks, purged when the room closes. */
+  relayPrefix?: string;
+  isDev?: boolean;
 }
 
 const META_KEY = "meta";
@@ -80,6 +85,8 @@ export class SessionRoom extends DurableObject<Env> {
       joinExpiresAt: now + CODE_TTL_MS,
       lastActiveAt: now,
       emptySince: null,
+      relayPrefix: randomPrefix(),
+      isDev: url.searchParams.get("dev") === "1",
     };
     await this.ctx.storage.put(META_KEY, meta);
     await this.ctx.storage.setAlarm(meta.joinExpiresAt + 500);
@@ -189,6 +196,11 @@ export class SessionRoom extends DurableObject<Env> {
       return;
     }
 
+    if (msg.t === "relay-grant") {
+      send(ws, { t: "relay-grant", grant: await this.relayGrant() });
+      return;
+    }
+
     if (msg.t === "stat") {
       await this.recordStat(msg.outcome, msg.path);
       return;
@@ -218,6 +230,16 @@ export class SessionRoom extends DurableObject<Env> {
     meta.ice = { servers, expiresAt: now + credentialsLifetimeMs() };
     await this.ctx.storage.put(META_KEY, meta);
     return servers;
+  }
+
+  private async relayGrant(): Promise<RelayGrant | null> {
+    const meta = await this.ctx.storage.get<Meta>(META_KEY);
+    if (!meta) return null;
+    if (!meta.relayPrefix) {
+      meta.relayPrefix = randomPrefix();
+      await this.ctx.storage.put(META_KEY, meta);
+    }
+    return mintRelayGrant(this.env, meta.relayPrefix, Boolean(meta.isDev));
   }
 
   private async recordStat(outcome: ConnectionOutcome, path: ConnectionPath): Promise<void> {
@@ -301,12 +323,16 @@ export class SessionRoom extends DurableObject<Env> {
   }
 
   private async destroy(reason: string): Promise<void> {
+    const meta = await this.ctx.storage.get<Meta>(META_KEY);
     for (const ws of this.ctx.getWebSockets()) {
       try {
         ws.close(4003, reason);
       } catch {
         /* already gone */
       }
+    }
+    if (meta?.relayPrefix) {
+      await purgeRelayPrefix(this.env, meta.relayPrefix);
     }
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

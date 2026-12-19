@@ -23,6 +23,7 @@ export class Metrics extends DurableObject<Env> {
     if (outcome === "failed") counts.failed += 1;
     else if (path === "lan") counts.connectedLan += 1;
     else if (path === "internet") counts.connectedInternet += 1;
+    else if (path === "relay-r2") counts.connectedRelayR2 = (counts.connectedRelayR2 ?? 0) + 1;
     else if (path === "relay") counts.connectedRelay += 1;
     else counts.connectedUnknown += 1;
 
@@ -43,6 +44,7 @@ export class Metrics extends DurableObject<Env> {
       // Days recorded before relaying existed have no count for it.
       totals.connectedLan += counts.connectedLan ?? 0;
       totals.connectedInternet += counts.connectedInternet ?? 0;
+      totals.connectedRelayR2 = (totals.connectedRelayR2 ?? 0) + (counts.connectedRelayR2 ?? 0);
       totals.connectedRelay += counts.connectedRelay ?? 0;
       totals.connectedUnknown += counts.connectedUnknown ?? 0;
       totals.failed += counts.failed ?? 0;

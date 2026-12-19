@@ -11,11 +11,14 @@ import {
   type GroupClientMessage,
   type GroupServerMessage,
   type IceServer,
+  type RelayGrant,
   type ServerErrorCode,
 } from "../shared/protocol";
+import { mintRelayGrant, purgeRelayPrefix, randomPrefix } from "./relay";
 import { STUN_ONLY, credentialsLifetimeMs, mintIceServers } from "./turn";
 
 const ICE_KEY = "ice";
+const RELAY_KEY = "relay";
 
 /** Sockets in this tag are one-shot error replies, not room members. */
 const REJECT_TAG = "reject";
@@ -45,6 +48,7 @@ interface Membership {
   /** Retired for silence: still closing as far as the runtime knows, but no longer a member. */
   gone?: true;
   statAt?: number;
+  isDev?: boolean;
 }
 
 /**
@@ -96,6 +100,9 @@ export class DeviceGroup extends DurableObject<Env> {
       .map((id) => ({ id }));
 
     const { server, response } = this.acceptSocket(device);
+    if (url.searchParams.get("dev") === "1") {
+      server.serializeAttachment({ isDev: true } satisfies Membership);
+    }
     send(server, { t: "group", self: device, peers });
     this.broadcast({ t: "joined", peer: { id: device } }, device);
     return response;
@@ -127,6 +134,12 @@ export class DeviceGroup extends DurableObject<Env> {
 
     if (msg.t === "ice") {
       send(ws, { t: "ice", iceServers: await this.iceServers() });
+      return;
+    }
+
+    if (msg.t === "relay-grant") {
+      const isDev = Boolean(membershipOf(ws).isDev);
+      send(ws, { t: "relay-grant", grant: await this.relayGrant(isDev) });
       return;
     }
 
@@ -210,11 +223,36 @@ export class DeviceGroup extends DurableObject<Env> {
     return servers;
   }
 
+  private async relayGrant(isDev: boolean): Promise<RelayGrant | null> {
+    const now = Date.now();
+    const cached = await this.ctx.storage.get<RelayGrant>(RELAY_KEY);
+    if (cached && cached.expiresAt > now + 60_000) return cached;
+
+    const prefix = cached?.prefix ?? randomPrefix();
+    const grant = await mintRelayGrant(this.env, prefix, isDev);
+    if (!grant) return null;
+    await this.ctx.storage.put(RELAY_KEY, grant);
+    const currentAlarm = await this.ctx.storage.getAlarm();
+    const targetAlarm = grant.expiresAt + 1_000;
+    if (!currentAlarm || targetAlarm > currentAlarm) {
+      await this.ctx.storage.setAlarm(targetAlarm);
+    }
+    return grant;
+  }
+
   async alarm(): Promise<void> {
-    const cached = await this.ctx.storage.get<{ expiresAt: number }>(ICE_KEY);
-    if (cached && cached.expiresAt > Date.now()) {
-      await this.ctx.storage.setAlarm(cached.expiresAt + 1_000);
+    const now = Date.now();
+    const cachedIce = await this.ctx.storage.get<{ expiresAt: number }>(ICE_KEY);
+    const cachedRelay = await this.ctx.storage.get<RelayGrant>(RELAY_KEY);
+    const nextIce = cachedIce && cachedIce.expiresAt > now ? cachedIce.expiresAt : 0;
+    const nextRelay = cachedRelay && cachedRelay.expiresAt > now ? cachedRelay.expiresAt : 0;
+    const next = Math.max(nextIce, nextRelay);
+    if (next > 0) {
+      await this.ctx.storage.setAlarm(next + 1_000);
       return;
+    }
+    if (cachedRelay?.prefix) {
+      await purgeRelayPrefix(this.env, cachedRelay.prefix);
     }
     await this.ctx.storage.deleteAll();
   }

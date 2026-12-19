@@ -73,13 +73,53 @@ export type GroupServerMessage =
   | { t: "left"; peer: string }
   | { t: "from"; peer: string; data: unknown }
   | { t: "ice"; iceServers: IceServer[] }
+  | { t: "relay-grant"; grant: RelayGrant | null }
   | { t: "error"; code: ServerErrorCode; message: string };
 
 export type GroupClientMessage =
   | { t: "to"; peer: string; data: unknown }
   | { t: "ice" }
+  | { t: "relay-grant"; peer?: string }
   /** The same anonymous count a code session reports, sent by one side of a device session. */
   | { t: "stat"; outcome: ConnectionOutcome; path: ConnectionPath };
+
+// --- nearby discovery (same-network foreground home screens) ----------------
+
+export const NEARBY_CAP = 10;
+export const NEARBY_OFFER_TTL_MS = 30_000;
+export const NEARBY_OFFERS_PER_MINUTE = 6;
+export const NEARBY_COLOR_COUNT = 12;
+export const NEARBY_ANIMAL_COUNT = 16;
+
+export interface NearbyLabel {
+  color: number;
+  animal: number;
+}
+
+export interface NearbyPeer {
+  id: string;
+  label: NearbyLabel;
+}
+
+export type NearbyServerMessage =
+  | { t: "nearby"; self: NearbyLabel; peers: NearbyPeer[] }
+  | { t: "joined"; peer: NearbyPeer }
+  | { t: "left"; peer: string }
+  | { t: "offer"; from: string; label: NearbyLabel; code: string }
+  | { t: "declined"; peer: string }
+  | { t: "crowded" }
+  | { t: "error"; code: ServerErrorCode; message: string };
+
+export type NearbyClientMessage =
+  | { t: "offer"; to: string; code: string }
+  | { t: "decline"; to: string };
+
+/** Short-lived capability for same-origin E2EE R2 chunk relay. */
+export interface RelayGrant {
+  token: string;
+  prefix: string;
+  expiresAt: number;
+}
 
 export type Role = "host" | "guest";
 
@@ -109,6 +149,7 @@ export type ServerMessage =
   | { t: "peer-resumed" }
   | { t: "signal"; data: unknown }
   | { t: "ice"; iceServers: IceServer[] }
+  | { t: "relay-grant"; grant: RelayGrant | null }
   | { t: "code-expired" }
   | { t: "closed"; reason: ClosedReason }
   | { t: "error"; code: ServerErrorCode; message: string };
@@ -121,14 +162,20 @@ export type ConnectionOutcome = "connected" | "failed";
  * actually worked. The ratio of these to `failed` is the evidence for whether this
  * project ever needs to pay for a TURN relay (PLAN.md §3.2).
  */
-export type ConnectionPath = "lan" | "internet" | "relay" | "unknown";
+export type ConnectionPath = "lan" | "internet" | "relay-r2" | "relay" | "unknown";
 
 export function isConnectionOutcome(value: unknown): value is ConnectionOutcome {
   return value === "connected" || value === "failed";
 }
 
 export function isConnectionPath(value: unknown): value is ConnectionPath {
-  return value === "lan" || value === "internet" || value === "relay" || value === "unknown";
+  return (
+    value === "lan" ||
+    value === "internet" ||
+    value === "relay-r2" ||
+    value === "relay" ||
+    value === "unknown"
+  );
 }
 
 /** What a browser needs to hand to RTCPeerConnection. */
@@ -142,13 +189,17 @@ export type ClientMessage =
   | { t: "signal"; data: unknown }
   /** Ask the room for relay credentials; the socket is already authenticated. */
   | { t: "ice" }
+  /** Ask the room for a short-lived same-origin E2EE R2 relay grant. */
+  | { t: "relay-grant" }
   | { t: "stat"; outcome: ConnectionOutcome; path: ConnectionPath }
   | { t: "bye" };
 
 export interface DayCounts {
   connectedLan: number;
   connectedInternet: number;
-  /** Hole punching failed and the bytes went through the relay — the billable case. */
+  /** Hole punching failed and encrypted chunks rode the fast HTTP/3 R2 pipeline. */
+  connectedRelayR2?: number;
+  /** Hole punching failed and the bytes went through the TURN relay. */
   connectedRelay: number;
   connectedUnknown: number;
   failed: number;
@@ -157,6 +208,7 @@ export interface DayCounts {
 export const EMPTY_DAY: DayCounts = {
   connectedLan: 0,
   connectedInternet: 0,
+  connectedRelayR2: 0,
   connectedRelay: 0,
   connectedUnknown: 0,
   failed: 0,
