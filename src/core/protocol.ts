@@ -90,6 +90,8 @@ export type PeerControl =
   | { t: "cancel"; fileId: string; reason: CancelCode; limit?: number }
   /** Sent after a reconnect so the sender knows where to pick each file up. */
   | { t: "resume"; offsets: Record<string, number> }
+  /** Shares this device's current single-file receive ceiling (`null` = unlimited folder). */
+  | { t: "caps"; maxReceiveBytes: number | null }
   /** Announces an uploaded E2EE ciphertext chunk ready for concurrent download from R2. */
   | { t: "r2-chunk"; fileId: string; index: number; offset: number; length: number }
   | { t: "text"; id: string; body: string; at: number };

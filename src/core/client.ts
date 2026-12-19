@@ -24,6 +24,7 @@ import { saveFiles } from "./save";
 import { clearSession, loadSession, saveSession } from "./session-store";
 import {
   chooseSaveDirectory,
+  directPickerSupported,
   forgetSaveDirectory,
   restoreSaveDirectory,
   saveDirectoryName,
@@ -107,6 +108,8 @@ export interface Snapshot {
   pairing: { offer: PairOffer; name: string } | null;
   /** The folder incoming files are being written into, when one was chosen. */
   savingTo: string | null;
+  /** The other device's reported receive ceiling (undefined = unknown, null = unlimited folder). */
+  peerMaxReceiveBytes: number | null | undefined;
   /** When the other device came through, so the sender can see it happen. */
   peerJoinedAt: number | null;
   outgoing: TransferView[];
@@ -368,6 +371,12 @@ export class GSendClient {
       },
       onTransfersChanged: () => this.persist(),
       onActiveChange: (active) => this.wakeLock.setActive(active),
+      onTooLargeRejected: () => {
+        if (directPickerSupported() && !saveDirectoryName()) {
+          this.notice = { key: "notice.tooLargePickFolder" };
+          this.emitNow();
+        }
+      },
     });
 
     this.group = new GroupLink({
@@ -809,8 +818,12 @@ ${tidy}` : tidy;
     // Coming back from the picker with nothing usually means the browser refused the
     // folder for holding system files. It says so inside its own dialog and then
     // vanishes, so this is the only place left to explain what to pick instead.
-    if (choice.picked) this.notice = null;
-    else if (choice.dismissed) this.notice = { key: "notice.folderBlocked" };
+    if (choice.picked) {
+      this.notice = null;
+      this.transfer.announceCapabilities();
+    } else if (choice.dismissed) {
+      this.notice = { key: "notice.folderBlocked" };
+    }
     this.emitNow();
   }
 
@@ -2122,6 +2135,7 @@ ${tidy}` : tidy;
           ? { offer: this.pairOffer, name: this.peerName ?? "" }
           : null,
       savingTo: saveDirectoryName(),
+      peerMaxReceiveBytes: this.transfer.peerLimitBytes(),
       peerJoinedAt: this.peerJoinedAt,
       outgoing: this.transfer.snapshotOutgoing(),
       incoming: this.transfer.snapshotIncoming(),

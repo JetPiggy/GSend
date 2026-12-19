@@ -114,6 +114,7 @@ export const en = {
   "transfer.savingIn": "Saving to",
   "transfer.browser": "this browser",
   "transfer.limit": "Receive limit",
+  "transfer.peerLimit": "Peer can receive",
   "transfer.limitDisk": "free disk space",
   "transfer.limitNote":
     "Receive limit is calculated from this device's browser storage, so each device may show a different number. Sending has no size limit.",
@@ -166,6 +167,8 @@ export const en = {
     "This device joined the other one's group. {count} device(s) it knew before are in the old group and need pairing again.",
   "notice.folderBlocked":
     "No folder chosen, so the files are still waiting in the browser. If the picker said the folder holds system files, that was the browser refusing it, not GSend: it will not hand a site Downloads, Desktop or Documents themselves, nor a drive root, your user folder, Windows, Program Files or AppData. Make a new folder inside Downloads (GSend, say) and pick that one — files you receive later will go there on their own.",
+  "notice.tooLargePickFolder":
+    "An incoming file exceeded browser storage limit. Click \"Choose where to save\" to pick a folder and remove the size limit.",
 
   "devices.title": "Remembered devices",
   "devices.titleSub": "no code needed",
@@ -237,7 +240,7 @@ export const en = {
   "cancel.sender-cancelled": "Cancelled by the sender",
   "cancel.receiver-cancelled": "Cancelled by the receiver",
   "cancel.sender-reloaded": "The sender's page reloaded and cannot re-read the file",
-  "cancel.too-large": "The receiving device cannot take a file this large (limit {limit} MB)",
+  "cancel.too-large": "The receiving device cannot take a file this large (limit {limit})",
   "cancel.peer-lost": "The other device lost this transfer",
   "cancel.write-failed": "Could not write to storage",
   "cancel.assemble-failed": "Could not assemble the file",
@@ -354,6 +357,7 @@ export const zh: Record<MessageKey, string> = {
   "transfer.savingIn": "存到",
   "transfer.browser": "這個瀏覽器",
   "transfer.limit": "本機接收上限",
+  "transfer.peerLimit": "對方可接收上限",
   "transfer.limitDisk": "接收裝置的磁碟空間",
   "transfer.limitNote": "接收上限依這部裝置的瀏覽器剩餘暫存空間計算，因此兩部裝置顯示不同屬正常；傳出檔案不設上限。",
   "transfer.paired": "已配對裝置",
@@ -401,6 +405,8 @@ export const zh: Record<MessageKey, string> = {
   "notice.regrouped": "這部裝置加入了對方的裝置群組。原本認識的 {count} 部留在舊群組，需要重新配對一次。",
   "notice.folderBlocked":
     "未揀到資料夾，檔案仍然留在瀏覽器裏。如果剛才顯示「資料夾包含系統檔案」，那是瀏覽器拒絕，不是 GSend：「下載」「桌面」「文件」這些資料夾本身，還有磁碟根目錄、用戶資料夾、Windows、Program Files、AppData 都不能直接揀。在「下載」裏面新增一個資料夾（例如 GSend）再揀它就可以，之後收到的檔案都會自動存進去。",
+  "notice.tooLargePickFolder":
+    "對方傳來的檔案超過本機瀏覽器暫存上限。按「揀儲存位置」指定一個資料夾，即可解除大小限制。",
 
   "devices.title": "已記住的裝置",
   "devices.titleSub": "不用數字碼",
@@ -468,7 +474,7 @@ export const zh: Record<MessageKey, string> = {
   "cancel.sender-cancelled": "傳送方已取消",
   "cancel.receiver-cancelled": "接收方已取消",
   "cancel.sender-reloaded": "傳送方的頁面重新載入了，讀不回這個檔案",
-  "cancel.too-large": "接收裝置收不下這麼大的檔案（上限 {limit} MB）",
+  "cancel.too-large": "接收裝置收不下這麼大的檔案（上限 {limit}）",
   "cancel.peer-lost": "另一部裝置遺失了這次傳送",
   "cancel.write-failed": "寫入儲存空間失敗",
   "cancel.assemble-failed": "組合檔案失敗",

@@ -18,10 +18,12 @@ import {
 } from "./relay-transport";
 import type { StoredTransfer } from "./session-store";
 import {
+  UNLIMITED,
   canAccept,
   createCompletedSink,
   createSink,
   maxFileBytes,
+  prepareStorage,
   readCompleted,
   reopenSink,
   type FileSink,
@@ -151,6 +153,8 @@ export interface TransferCallbacks {
   onTransfersChanged(): void;
   /** Fired whenever the boolean "at least one transfer is actively moving" flips (for WakeLock). */
   onActiveChange?(active: boolean): void;
+  /** Fired on the receiver when an incoming file exceeds browser storage quota. */
+  onTooLargeRejected?(): void;
 }
 
 function isPreviewableImage(mime: string, name: string): boolean {
@@ -163,6 +167,8 @@ export class TransferEngine {
   private attachWaiters: Array<() => void> = [];
   private nextWireId = 1;
   private wasActive = false;
+  /** Remote device's reported receive limit: undefined = unknown, null = unlimited disk. */
+  private peerMaxReceiveBytes: number | null | undefined = undefined;
 
   private readonly outgoing = new Map<string, OutgoingTransfer>();
   private readonly incoming = new Map<string, IncomingTransfer>();
@@ -316,7 +322,24 @@ export class TransferEngine {
     }
     this.lostOutgoing = [];
 
+    this.announceCapabilities();
     this.notifyChange();
+  }
+
+  /** Tell the peer how large a single file this device can currently receive. */
+  announceCapabilities(): void {
+    void prepareStorage().then(() => {
+      if (!this.transport) return;
+      const limit = maxFileBytes();
+      this.callbacks.sendControl({
+        t: "caps",
+        maxReceiveBytes: limit === UNLIMITED || !Number.isFinite(limit) ? null : limit,
+      });
+    });
+  }
+
+  peerLimitBytes(): number | null | undefined {
+    return this.peerMaxReceiveBytes;
   }
 
   detach(): void {
@@ -340,6 +363,7 @@ export class TransferEngine {
 
   reset(): void {
     this.transport = null;
+    this.peerMaxReceiveBytes = undefined;
     for (const transfer of this.outgoing.values()) {
       transfer.abortController?.abort();
       if (transfer.previewUrl) URL.revokeObjectURL(transfer.previewUrl);
@@ -507,6 +531,13 @@ export class TransferEngine {
       case "resume":
         this.onResume(msg.offsets);
         break;
+      case "caps":
+        this.peerMaxReceiveBytes =
+          msg.maxReceiveBytes === null || typeof msg.maxReceiveBytes === "number"
+            ? msg.maxReceiveBytes
+            : undefined;
+        this.callbacks.onChange();
+        break;
       case "r2-chunk":
         this.onR2Chunk(msg.fileId, msg.index, msg.offset, msg.length);
         break;
@@ -669,6 +700,7 @@ export class TransferEngine {
       if (!(await canAccept(meta.size))) {
         const limit = Math.round(maxFileBytes() / 1024 / 1024);
         this.callbacks.sendControl({ t: "cancel", fileId: meta.id, reason: "too-large", limit });
+        this.callbacks.onTooLargeRejected?.();
         continue;
       }
 

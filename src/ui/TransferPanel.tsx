@@ -223,6 +223,16 @@ function SessionFacts({ client, state, i18n }: { client: GSendClient; state: Sna
       </dd>
       <dt>{t("transfer.savingIn")}</dt>
       <dd>{state.savingTo ?? t("transfer.browser")}</dd>
+      {state.peerMaxReceiveBytes !== undefined && (
+        <>
+          <dt>{t("transfer.peerLimit")}</dt>
+          <dd>
+            {state.peerMaxReceiveBytes === null
+              ? t("transfer.limitDisk")
+              : formatBytes(state.peerMaxReceiveBytes)}
+          </dd>
+        </>
+      )}
       <dt>{t("transfer.limit")}</dt>
       <dd>{state.savingTo ? t("transfer.limitDisk") : formatBytes(maxFileBytes())}</dd>
       {state.mode === "group" ? (
@@ -340,7 +350,12 @@ export function TransferRow({
   const done = transfer.status === "done";
 
   const problem = transfer.problem
-    ? t(`cancel.${transfer.problem.code}`, { limit: transfer.problem.limit ?? 0 })
+    ? t(`cancel.${transfer.problem.code}`, {
+        limit:
+          transfer.problem.limit !== undefined
+            ? formatBytes(transfer.problem.limit * 1024 * 1024)
+            : "0 MB",
+      })
     : null;
 
   const live = transfer.status === "active" && rate > 1;
