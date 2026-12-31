@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Privacy — GSend</title>
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+    <!-- Same look as the app, work mode included; the fonts are served from this site. -->
+    <script>
+      (function () {
+        var on = false;
+        try { on = localStorage.getItem("gsend.work") === "1"; } catch (e) {}
+        if (on) document.documentElement.classList.add("work");
+      })();
+    </script>
+    <style>
+      @font-face { font-family: "GSend UI"; src: url(/fonts/GSendUI.woff2) format("woff2"); font-display: swap; }
+      @font-face { font-family: "Nunito"; src: url(/fonts/Nunito.woff2) format("woff2"); font-weight: 300 900; font-display: swap; }
+      :root {
+        --paper: #F7F3E8;
+        --sheet: #FFFDF6;
+        --ink: #161616;
+        --muted: #5B564E;
+        --faint: rgba(22, 22, 22, 0.18);
+        --blue: #1F5FA8;
+        --blue-soft: #CFE3F7;
+        --red: #C4201B;
+        --pink-soft: #F9D9D8;
+        --ui: "Nunito", "GSend UI", system-ui, -apple-system, "PingFang HK", "Microsoft JhengHei", sans-serif;
+        --line: 3px solid var(--ink);
+        --wobble: 120px 14px 110px 14px / 14px 110px 14px 120px;
+      }
+      html.work {
+        --paper: #FFFFFF;
+        --sheet: #FFFFFF;
+        --ink: #1B1B1B;
+        --muted: #5F5F5F;
+        --faint: #E3E3E3;
+        --blue: #1B1B1B;
+        --blue-soft: transparent;
+        --red: #1B1B1B;
+        --pink-soft: #EDEDED;
+        --ui: system-ui, -apple-system, "Segoe UI", "PingFang HK", "Microsoft JhengHei", "Noto Sans HK", sans-serif;
+        --line: 1px solid #CFCFCF;
+        --wobble: 8px;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 0 16px 64px;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: var(--ui);
+        line-height: 1.7;
+        -webkit-font-smoothing: antialiased;
+      }
+      main {
+        max-width: 700px;
+        margin: 0 auto;
+      }
+      header {
+        padding: 18px 0 14px;
+        border-bottom: var(--line);
+      }
+      header a {
+        color: inherit;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-family: "Nunito", var(--ui);
+        font-weight: 900;
+        font-size: 26px;
+        line-height: 1;
+        color: var(--blue);
+        text-shadow: 3px 3px 0 var(--blue-soft);
+      }
+      header img {
+        width: 40px;
+        height: 40px;
+      }
+      html.work header img {
+        display: none;
+      }
+      html.work header a {
+        font-family: var(--ui);
+        font-weight: 700;
+        font-size: 22px;
+        text-shadow: none;
+      }
+      h1, h2 {
+        font-weight: 400;
+        line-height: 1.3;
+      }
+      html.work h1, html.work h2 {
+        font-weight: 600;
+      }
+      h1 {
+        font-size: 36px;
+        margin: 36px 0 4px;
+      }
+      h2 {
+        font-size: 22px;
+        margin: 36px 0 8px;
+      }
+      p,
+      li {
+        font-size: 16px;
+      }
+      .updated {
+        color: var(--muted);
+        font-size: 14px;
+        margin-top: 0;
+      }
+      .card {
+        background: var(--sheet);
+        border: var(--line);
+        border-radius: var(--wobble);
+        padding: 4px 24px 18px;
+        margin-top: 22px;
+      }
+      .card h2 {
+        margin-top: 20px;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      li {
+        margin: 8px 0;
+      }
+      a {
+        color: inherit;
+        text-decoration-thickness: 2px;
+        text-underline-offset: 3px;
+      }
+      a:hover {
+        color: var(--red);
+      }
+      hr {
+        border: 0;
+        border-top: 3px dashed var(--faint);
+        margin: 48px 0 0;
+      }
+      html.work hr {
+        border-top: 1px solid var(--faint);
+      }
+      code {
+        background: var(--sheet);
+        border: 1px solid var(--faint);
+        border-radius: 5px;
+        padding: 1px 5px;
+        font-size: 0.9em;
+      }
+      footer {
+        margin-top: 44px;
+        color: var(--muted);
+        font-size: 15px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <a href="/"><img src="/img/face-nav.png" alt="" width="40" height="40" />GSend</a>
+      </header>
+
+      <h1>Privacy</h1>
+      <p class="updated">Last updated 19 December 2026</p>
+
+      <div class="card">
+        <h2>The short version</h2>
+        <p>
+          Your files and messages are end-to-end encrypted inside your browser before a single
+          byte leaves your device. By default, GSend transfers encrypted chunks through a fast
+          short-lived relay on <code>gsend.cc</code> (backed by Cloudflare R2) for full speed on
+          both Wi-Fi and mobile data, deleting each encrypted chunk as soon as it arrives. Where
+          HTTP uploads are blocked by a network proxy — or when you choose direct P2P — GSend
+          uses WebRTC browser-to-browser (with Cloudflare TURN as a fallback). Keys stay strictly
+          between the two browsers, so neither this server nor Cloudflare can read your files,
+          filenames or messages.
+        </p>
+        <p>
+          There are no accounts, no cookies and no third-party trackers. To know how many
+          people use GSend, the site counts page views with Cloudflare Web Analytics, which
+          stores nothing on your device and never sees your files or codes.
+        </p>
+      </div>
+
+      <h2>What the server handles</h2>
+      <ul>
+        <li>
+          <strong>The 4-digit code</strong> and a random session key, held only while the
+          session is alive. A code stops being joinable after 60 seconds or as soon as one
+          device uses it.
+        </li>
+        <li>
+          <strong>Connection setup messages</strong> (the technical description of how the two
+          browsers should reach each other) passed between the two devices and not kept.
+        </li>
+        <li>
+          <strong>A meeting-point name, for devices you have paired.</strong> Paired devices
+          find each other without a code by computing a name from a secret only they hold.
+          The server sees that name and nothing else — no account, no device list, no idea
+          whose devices they are. The name is recomputed every few hours so it cannot serve
+          as a lasting label for you, and nothing about it is stored between sessions.
+        </li>
+        <li>
+          <strong>Your network, for the nearby list.</strong> While GSend's home screen is open
+          and in front (and active within the last 10 minutes), the server groups it with other
+          GSend home screens that reach it from the same public address (the same IPv4 address, or
+          the same IPv6 /64) and shows each of them a random animal name for this device. Nothing
+          else is shown: not your device's name, and not what you are about to send. The grouping
+          is worked out from a keyed hash of your IP address when the page connects, held in
+          memory only while the page is open, and never written down. People who share your public
+          address (on an office, school or café network) can see that a GSend screen is open
+          nearby, but cannot connect unless the person at that screen accepts after checking the
+          4-digit code. "Hide" turns this off.
+        </li>
+        <li>
+          <strong>Your IP address</strong>, used to count join attempts for one minute so that
+          nobody can guess their way into someone else's code, and to group foreground home
+          screens for the nearby list. It is never written down.
+        </li>
+        <li>
+          <strong>One anonymous number per session</strong>: whether a direct connection worked,
+          and whether it was made over a local network or through a firewall. There is no
+          address, no timestamp beyond the date, and nothing that ties it to a person or a
+          session. The running totals are public at
+          <a href="/api/stats">/api/stats</a>.
+        </li>
+      </ul>
+      <p>
+        Session records are deleted when the session ends, five minutes after both devices
+        disappear, or after an hour of silence — whichever comes first.
+      </p>
+
+      <h2>What the server never receives</h2>
+      <ul>
+        <li>The contents of your files.</li>
+        <li>The names, sizes or types of your files.</li>
+        <li>The text you send through the message box.</li>
+      </ul>
+      <p>
+        By default, GSend encrypts every chunk and control message in your browser (AES-256-GCM
+        with ephemeral ECDH keys negotiated directly between the two browsers) and passes the
+        ciphertext chunks through a temporary <strong>Cloudflare R2</strong> relay on
+        <code>gsend.cc</code>, deleting each chunk immediately once received (and clearing any
+        abandoned chunks within a day). Where HTTP uploads are blocked by a network proxy, or
+        when direct mode is chosen, GSend uses WebRTC browser-to-browser (falling back to
+        <strong>Cloudflare's TURN</strong> relay if needed). In every case, only ciphertext
+        leaves your device — neither the server nor Cloudflare can read what passes through it.
+      </p>
+
+      <h2>What stays on your device</h2>
+      <ul>
+        <li>
+          <strong>The session code and key</strong>, in your browser's per-tab storage, so a
+          reload or a phone locking its screen does not lose the session. Closing the tab
+          clears it.
+        </li>
+        <li>
+          <strong>This device's own key, and the devices you have paired with it.</strong> A
+          device is added only when you and the person on the other device both press
+          "Remember" during a session; sending something by code adds nobody on its own. The
+          private half of the key is generated here and cannot be read out of the browser,
+          even by this page. The list holds a name and a public key per device, plus the
+          shared secret they use to find each other. None of it is ever sent to the server,
+          and "Forget every device" removes all of it. So does clearing your browser's data
+          for this site, which is why pairing again is sometimes necessary.
+        </li>
+        <li>
+          <strong>The folder you chose for arriving files</strong>, remembered so that a
+          device you already trust does not have to ask again. This page can reach that one
+          folder and nothing else on your disk, and your browser can revoke it at any time.
+        </li>
+        <li>
+          <strong>Received files.</strong> If you chose a folder when you joined, they are
+          written straight into that folder as they arrive, and this page can reach nothing
+          else on your disk. If you did not, they are held in private browser storage until
+          you save them; unclaimed files there are cleaned up after a day, and clearing your
+          browser's site data removes them immediately.
+        </li>
+        <li>
+          <strong>Your nearby visibility preference</strong> (whether to show this device in the
+          same-network nearby list), stored locally in your browser.
+        </li>
+      </ul>
+
+      <h2>Who else is involved</h2>
+      <ul>
+        <li>
+          <strong>Cloudflare</strong> hosts this site and the signalling server, and sees the
+          ordinary request information any web host sees.
+        </li>
+        <li>
+          <strong>Cloudflare Web Analytics</strong> counts visits, so we know how many people
+          use GSend. When a page opens, a small Cloudflare script reports the page's address
+          without anything after the "?" (so never a code from a link), the site you came
+          from, your browser, operating system and type of device, and how fast the page
+          loaded; Cloudflare adds the country your connection comes from. It sets no cookies
+          and stores nothing on your device, and Cloudflare says it collects no personal data
+          and does not follow visitors from site to site. We only ever see totals.
+        </li>
+        <li>
+          <strong>STUN servers run by Cloudflare and Google</strong> are asked, during connection
+          setup, how your device appears from the outside. This tells them your IP address; no
+          file data passes through them. When no direct route exists, <strong>Cloudflare's TURN
+          relay</strong> carries the encrypted stream — it sees your IP address and the amount
+          of traffic, never the content.
+        </li>
+      </ul>
+
+      <h2>Checking any of this</h2>
+      <p>
+        The whole thing is open source under the MIT licence at
+        <a href="https://github.com/JetPiggy/GSend">github.com/JetPiggy/GSend</a>.
+        The server is a single small file, and you are welcome to read it rather than take this
+        page's word for it.
+      </p>
+
+      <h2>Contact</h2>
+      <p>
+        Questions about this page or your data go to
+        <a href="mailto:privacy@jetpiggy.com">privacy@jetpiggy.com</a>. Anything else about GSend,
+        including problems sending files, goes to
+        <a href="mailto:gsend@jetpiggy.com">gsend@jetpiggy.com</a>.
+      </p>
+
+      <hr />
+
+      <h1>隱私說明</h1>
+      <p class="updated">最後更新:2026 年 12 月 19 日</p>
+
+      <div class="card">
+        <h2>簡短版本</h2>
+        <p>
+          你的檔案和訊息在離開瀏覽器之前都會先完成端對端加密。
+          為了在 Wi-Fi 與行動網絡下都維持最高速度與穩定度，GSend 預設會把加密後的短暫分塊經由
+          <code>gsend.cc</code> 上的 Cloudflare R2 高速管線轉送，收到後立即刪除；若所在網絡阻擋 HTTP 上傳，
+          或你手動選擇點對點直連，則會自動改用瀏覽器 WebRTC（必要時由 Cloudflare TURN 兜底）。
+          金鑰始終只留在兩個瀏覽器之間，伺服器與 Cloudflare 永遠讀不到你的檔案、檔名或訊息。
+        </p>
+        <p>
+          沒有帳號、沒有 cookie、沒有第三方追蹤。
+          為了知道有多少人使用 GSend,本站用 Cloudflare Web Analytics 計算瀏覽次數;它不在你的裝置上儲存任何東西,也看不到你的檔案和數字碼。
+        </p>
+      </div>
+
+      <h2>伺服器會經手什麼</h2>
+      <ul>
+        <li>
+          <strong>4 位數字碼</strong>與一組隨機 session 金鑰,只在連線存續期間保留。
+          數字碼在 60 秒後、或一有裝置使用後就無法再被加入。
+        </li>
+        <li><strong>連線建立訊息</strong>(描述兩個瀏覽器如何找到彼此的技術資訊),轉交後不保留。</li>
+        <li>
+          <strong>已配對裝置的會合點名稱</strong>。已配對的裝置不需要數字碼,它們用只有自己持有的
+          秘密算出一個房間名稱。伺服器只看得到那個名稱——沒有帳號、沒有裝置清單,也不知道那是誰的裝置。
+          該名稱每隔幾小時就會重新計算,無法當成長期識別你的標籤,而且不會跨連線保存。
+        </li>
+        <li>
+          <strong>你所在的網絡（用於「附近裝置」清單）。</strong>當 GSend 首頁開着而且在前景
+          （且最近 10 分鐘內有互動）時，伺服器會把它和從同一個公開位址連進來的其他 GSend 首頁放在一起
+          （同一個 IPv4 位址，或同一個 IPv6 /64），並顯示隨機動物名稱，絕不顯示裝置名稱或檔案資訊。
+          這個分組以雜湊計算、只在頁面開着時存在記憶體裏，從不寫下來；按「隱藏」即可隨時關閉。
+        </li>
+        <li>
+          <strong>你的 IP 位址</strong>，用來在一分鐘內計算加入次數以防猜碼，以及在首頁開着時決定哪些畫面算附近。
+          它不會被寫下來。
+        </li>
+        <li>
+          <strong>每次連線一個匿名數字</strong>:直連是否成功、是走區域網路還是穿透防火牆。
+          不含位址、不含日期以外的時間、沒有任何能對應到個人或特定連線的東西。
+          累計數字公開於 <a href="/api/stats">/api/stats</a>。
+        </li>
+      </ul>
+      <p>連線紀錄會在結束時、雙方離開五分鐘後、或閒置一小時後刪除,以先到者為準。</p>
+
+      <h2>伺服器永遠收不到什麼</h2>
+      <ul>
+        <li>你的檔案內容。</li>
+        <li>檔案的名稱、大小或類型。</li>
+        <li>你透過訊息框傳送的文字。</li>
+      </ul>
+      <p>
+        GSend 預設會先在瀏覽器以雙方協商的 AES-256-GCM 金鑰把每個分塊與控制訊息加密，再透過
+        <code>gsend.cc</code> 上的 <strong>Cloudflare R2</strong> 暫存管線並發高速轉送，接收完成即刻刪除
+        （中斷遺留的分塊最長一天內自動清除）。若所在網絡的代理伺服器阻擋 HTTP 上傳，或切換為純直連模式，
+        則改走瀏覽器 WebRTC（必要時退回 <strong>Cloudflare 的 TURN</strong> 中繼）。
+        無論哪一條路線，離開瀏覽器的始終只有密文，伺服器與 Cloudflare 永遠讀不到內容。
+      </p>
+
+      <h2>留在你裝置上的東西</h2>
+      <ul>
+        <li>
+          <strong>連線代碼與金鑰</strong>,存在瀏覽器的分頁層級儲存空間,
+          讓重新整理或手機鎖螢幕不會弄丟連線。關閉分頁即清除。
+        </li>
+        <li>
+          <strong>這台裝置自己的金鑰,以及你配對過的裝置</strong>。只有在連線中你和對方都按了「記住」,
+          那台裝置才會被加進清單;單純用數字碼傳東西不會加入任何裝置。金鑰的私鑰部分在本機產生,
+          無法被讀出瀏覽器,連這個頁面也讀不到。清單裡每台裝置只有一個名稱與一把公鑰,
+          加上它們用來互相尋找的共用秘密。這些都不會送到伺服器,按下「忘記所有裝置」即可全部移除;
+          清除本站的瀏覽器資料也一樣,這也是有時需要重新配對的原因。
+        </li>
+        <li>
+          <strong>你為收到的檔案選定的資料夾</strong>,會被記住,讓已經信任的裝置不必每次再問一遍。
+          本頁面只碰得到那一個資料夾,磁碟上其他地方都碰不到,而且你的瀏覽器隨時可以收回這個授權。
+        </li>
+        <li>
+          <strong>收到的檔案</strong>。如果你在加入時選了資料夾,檔案會邊收邊直接寫進那個資料夾,
+          本頁面碰不到你磁碟上的其他任何地方。如果沒有選,檔案會先放在瀏覽器的私有儲存空間,
+          在你儲存之前一直保留;未取用的檔案會在一天後清理,清除瀏覽器網站資料則會立即移除。
+        </li>
+        <li>
+          <strong>「附近裝置」顯示開關</strong>，記在本機瀏覽器裏。
+        </li>
+      </ul>
+
+      <h2>還有誰參與其中</h2>
+      <ul>
+        <li><strong>Cloudflare</strong> 提供本站與信令伺服器的代管,會看到任何網站主機都會看到的一般請求資訊。</li>
+        <li>
+          <strong>Cloudflare Web Analytics</strong> 替我們計算瀏覽次數,讓我們知道有多少人使用 GSend。
+          每次打開頁面,Cloudflare 的一小段程式會回報頁面的網址(不含「?」之後的部分,所以連結裡的數字碼不會在內)、你從哪個網站過來、瀏覽器、作業系統、裝置類型,以及頁面載入得多快;Cloudflare 會加上你連線所在的國家。
+          它不設 cookie,也不在你的裝置上儲存任何東西;Cloudflare 表示它不收集個人資料,也不會跨網站追蹤訪客。
+          我們只看得到總數。
+        </li>
+        <li>
+          <strong>Cloudflare 與 Google 的 STUN 伺服器</strong>會在建立連線時被詢問你的裝置從外部看起來是什麼樣子,
+          這會讓它們得知你的 IP 位址;沒有任何檔案資料經過它們。當直連不存在時,
+          <strong>Cloudflare 的 TURN 中繼</strong>會轉送加密後的資料流——它看得到你的 IP 位址與流量大小,永遠看不到內容。
+        </li>
+      </ul>
+
+      <h2>如何自行查證</h2>
+      <p>
+        整個專案以 MIT 授權開源於
+        <a href="https://github.com/JetPiggy/GSend">github.com/JetPiggy/GSend</a>。
+        伺服器只有一個很小的檔案,你可以自己讀,不必只聽這一頁怎麼說。
+      </p>
+
+      <h2>聯絡我們</h2>
+      <p>
+        對這份說明或你的資料有疑問,請寄到
+        <a href="mailto:privacy@jetpiggy.com">privacy@jetpiggy.com</a>;GSend 的其他問題,包括傳送檔案時遇到的問題,
+        請寄到 <a href="mailto:gsend@jetpiggy.com">gsend@jetpiggy.com</a>。
+      </p>
+
+      <footer><a href="/">← Back to GSend</a></footer>
+    </main>
+  </body>
+</html>
